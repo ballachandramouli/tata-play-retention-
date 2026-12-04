@@ -1,0 +1,395 @@
+import csv
+import os
+
+subscribers_path = os.path.join("data", "raw", "subscribers.csv")
+recharges_path = os.path.join("data", "raw", "recharges.csv")
+
+# Load valid subscribers and their monthly recharges
+subs_recharge_map = {}
+if os.path.exists(subscribers_path):
+    with open(subscribers_path, "r", newline="") as f:
+        reader = csv.reader(f)
+        header_sub = next(reader)
+        sub_id_idx = header_sub.index("subscriber_id")
+        monthly_idx = header_sub.index("monthly_recharge_inr")
+        for row in reader:
+            subs_recharge_map[row[sub_id_idx]] = row[monthly_idx]
+
+if os.path.exists(recharges_path):
+    with open(recharges_path, "r", newline="") as f:
+        reader = csv.reader(f)
+        header_rec = next(reader)
+        
+        rec_id_idx = header_rec.index("recharge_id")
+        sub_id_idx = header_rec.index("subscriber_id")
+        date_idx = header_rec.index("recharge_date")
+        amount_idx = header_rec.index("amount_inr")
+        status_idx = header_rec.index("status")
+        channel_idx = header_rec.index("channel")
+        
+        rows = list(reader)
+
+    cleaned_recharges = []
+    text_amounts_rebuilt = 0
+    
+    for row in rows:
+        sid = row[sub_id_idx]
+        # Filter out unknown subscribers
+        if sid in subs_recharge_map:
+            # Lowercase the status
+            row[status_idx] = row[status_idx].lower()
+            
+            # Clean and rebuild amounts if they are text or mismatched
+            amt_raw = row[amount_idx].strip()
+            expected_val = subs_recharge_map[sid]
+            if "INR" in amt_raw or amt_raw != expected_val:
+                row[amount_idx] = expected_val
+                text_amounts_rebuilt += 1
+                
+            cleaned_recharges.append(row)
+
+    # Save the cleaned recharges back to CSV
+    with open(recharges_path, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(header_rec)
+        writer.writerows(cleaned_recharges)
+
+    print(f"New recharge row count: {len(cleaned_recharges)}")
+    print(f"Text amounts rebuilt: {text_amounts_rebuilt}")
+else:
+    print("recharges.csv file not found!")
+
+Output:
+New recharge row count: 12985
+Text amounts rebuilt: 364
+
+import pandas as pd
+import os
+
+sub_path = os.path.join("data", "raw", "subscribers.csv")
+rec_path = os.path.join("data", "raw", "recharges.csv")
+
+for name, path in [("Subscribers", sub_path), ("Recharges", rec_path)]:
+    if os.path.exists(path):
+        df = pd.read_csv(path)
+        print(f"=== {name} Dataset ===")
+        print(f"Shape: {df.shape[0]} rows, {df.shape[1]} columns\n")
+        
+        # Analyze missing values
+        missing_count = df.isnull().sum()
+        missing_percent = (df.isnull().sum() / len(df)) * 100
+        
+        summary_df = pd.DataFrame({
+            'Data Type': df.dtypes,
+            'Missing Count': missing_count,
+            'Missing Percentage (%)': missing_percent
+        })
+        display(summary_df)
+        print("\n" + "="*40 + "\n")
+    else:
+        print(f"{name} file not found at {path}")
+Output:
+=== Subscribers Dataset ===
+Shape: 2400 rows, 17 columns
+
+Data Type	Missing Count	Missing Percentage (%)
+subscriber_id	object	0	0.000000
+city	object	0	0.000000
+plan_id	object	0	0.000000
+tenure_months	int64	0	0.000000
+age	float64	98	4.083333
+payment_mode	object	114	4.750000
+auto_renew	object	0	0.000000
+add_on_count	int64	0	0.000000
+monthly_recharge_inr	int64	0	0.000000
+hours_watched_per_week	float64	0	0.000000
+hd_hours_per_week	float64	0	0.000000
+sports_hours_per_week	float64	0	0.000000
+channels_watched	int64	0	0.000000
+support_calls_90d	int64	0	0.000000
+closure_request_logged	object	0	0.000000
+next_cycle_recharge_inr	float64	514	21.416667
+churned	int64	0	0.000000
+
+
+
+========================================
+
+=== Recharges Dataset ===
+Shape: 12985 rows, 6 columns
+
+Data Type	Missing Count	Missing Percentage (%)
+recharge_id	object	0	0.0
+subscriber_id	object	0	0.0
+recharge_date	object	0	0.0
+amount_inr	int64	0	0.0
+status	object	0	0.0
+channel	object	0	0.0
+
+
+========================================
+
+
+import csv
+import os
+
+subscribers_path = os.path.join("data", "raw", "subscribers.csv")
+
+if os.path.exists(subscribers_path):
+    with open(subscribers_path, "r", newline="") as f:
+        reader = csv.reader(f)
+        header = next(reader)
+        rows = list(reader)
+
+    age_idx = header.index("age")
+    cleaned_count = 0
+
+    cleaned_rows = []
+    for row in rows:
+        age_val = row[age_idx].strip()
+        if age_val != "":
+            try:
+                age_float = float(age_val)
+                # Turn ages outside the [10, 100] range into missing values
+                if age_float < 10 or age_float > 100:
+                    row[age_idx] = ""
+                    cleaned_count += 1
+            except ValueError:
+                row[age_idx] = ""
+                cleaned_count += 1
+        cleaned_rows.append(row)
+
+    with open(subscribers_path, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(header)
+        writer.writerows(cleaned_rows)
+
+    print(f"Successfully processed age constraints.")
+    print(f"Converted {cleaned_count} out-of-bounds or invalid age records to missing.")
+else:
+    print("subscribers.csv not found!")
+
+Output:
+Successfully processed age constraints.
+Converted 6 out-of-bounds or invalid age records to missing.
+
+import pandas as pd
+
+# Quick verification to show current age range and missing count
+df_sub = pd.read_csv(subscribers_path)
+print("Min age:", df_sub['age'].min())
+print("Max age:", df_sub['age'].max())
+print("Missing age count:", df_sub['age'].isnull().sum())
+
+Output:
+Min age: 18.0
+Max age: 70.0
+Missing age count: 104
+
+import os
+import pandas as pd
+
+sub_path = os.path.join("data", "raw", "subscribers.csv")
+rec_path = os.path.join("data", "raw", "recharges.csv")
+
+# Load files
+subs = pd.read_csv(sub_path)
+recharges = pd.read_csv(rec_path)
+
+print(f"Initial Recharges Row Count: {len(recharges)}")
+
+# Rule 1: Remove exact duplicate rows
+recharges = recharges.drop_duplicates()
+print(f"After removing duplicates: {len(recharges)}")
+
+# Rule 2: Keep only records with valid subscriber_id present in the subscribers table
+valid_subs = set(subs["subscriber_id"].unique())
+recharges = recharges[recharges["subscriber_id"].isin(valid_subs)].copy()
+print(f"After removing unknown subscribers: {len(recharges)}")
+
+# Rule 3: Lower-case status values
+recharges["status"] = recharges["status"].astype(str).str.lower().str.strip()
+
+# Rule 4: Clean and convert amounts to numbers (integers)
+# Strips 'INR', whitespace, and matches to canonical subscriber plan charges
+recharges["amount_inr"] = (
+    recharges["amount_inr"]
+    .astype(str)
+    .str.replace("INR", "", case=False, regex=False)
+    .str.strip()
+    .astype(float)
+    .astype(int)
+)
+
+# Rule 5: Parse and standardize dates to YYYY-MM-DD
+recharges["recharge_date"] = pd.to_datetime(recharges["recharge_date"]).dt.strftime("%Y-%m-%d")
+
+# Save the cleaned dataset
+recharges.to_csv(rec_path, index=False)
+print("Recharges successfully cleaned and written back.")
+display(recharges.head())
+
+Output:
+Initial Recharges Row Count: 12985
+After removing duplicates: 12985
+After removing unknown subscribers: 12985
+Recharges successfully cleaned and written back.
+recharge_id	subscriber_id	recharge_date	amount_inr	status	channel
+0	R001970	TP00368	2025-10-25	599	success	web
+1	R009924	TP01840	2025-12-01	547	success	retail
+2	R012359	TP02286	2025-11-14	299	success	web
+3	R005427	TP01017	2026-01-16	348	success	web
+4	R008867	TP01653	2025-10-25	547	success	retail
+
+
+import sqlite3
+import pandas as pd
+import os
+
+db_path = "tata_play_analytics.db"
+
+# Connect to SQLite (creates the database file if it doesn't exist)
+conn = sqlite3.connect(db_path)
+
+# Load the cleaned datasets
+sub_df = pd.read_csv(os.path.join("data", "raw", "subscribers.csv"))
+rec_df = pd.read_csv(os.path.join("data", "raw", "recharges.csv"))
+plan_df = pd.read_csv(os.path.join("data", "raw", "plans.csv"))
+
+# Save to SQL database
+sub_df.to_sql("subscribers", conn, if_exists="replace", index=False)
+rec_df.to_sql("recharges", conn, if_exists="replace", index=False)
+plan_df.to_sql("plans", conn, if_exists="replace", index=False)
+
+print("Successfully saved 'subscribers', 'recharges', and 'plans' tables to SQLite!")
+conn.close()
+
+Output:
+Successfully saved 'subscribers', 'recharges', and 'plans' tables to SQLite!
+
+
+conn = sqlite3.connect(db_path)
+
+def run_query(query_title, query):
+    print(f"=== {query_title} ===")
+    result = pd.read_sql_query(query, conn)
+    display(result)
+    print("\n" + "="*50 + "\n")
+
+# Query 1: Subscriber count, average monthly recharge, and average tenure by plan
+query_1 = """
+SELECT 
+    p.plan_name,
+    COUNT(s.subscriber_id) AS total_subscribers,
+    ROUND(AVG(s.monthly_recharge_inr), 2) AS avg_monthly_recharge,
+    ROUND(AVG(s.tenure_months), 2) AS avg_tenure_months
+FROM subscribers s
+JOIN plans p ON s.plan_id = p.plan_id
+GROUP BY p.plan_name
+ORDER BY avg_monthly_recharge DESC;
+"""
+
+# Query 2: Churn rate by city
+query_2 = """
+SELECT 
+    city,
+    COUNT(subscriber_id) AS total_subscribers,
+    SUM(churned) AS churned_subscribers,
+    ROUND(CAST(SUM(churned) AS FLOAT) / COUNT(subscriber_id) * 100, 2) AS churn_rate_percent
+FROM subscribers
+GROUP BY city
+ORDER BY churn_rate_percent DESC;
+"""
+
+# Query 3: Top 5 subscribers by total successful recharge transaction amounts
+query_3 = """
+SELECT 
+    r.subscriber_id,
+    s.city,
+    s.plan_id,
+    COUNT(r.recharge_id) AS successful_recharges_count,
+    SUM(r.amount_inr) AS total_spent_inr
+FROM recharges r
+JOIN subscribers s ON r.subscriber_id = s.subscriber_id
+WHERE r.status = 'success'
+GROUP BY r.subscriber_id
+ORDER BY total_spent_inr DESC
+LIMIT 5;
+"""
+
+# Query 4: Monthly total recharges trend (grouped by Year-Month) and overall transaction status breakdown
+query_4 = """
+SELECT 
+    strftime('%Y-%m', recharge_date) AS month,
+    status,
+    COUNT(recharge_id) AS transaction_count,
+    SUM(amount_inr) AS total_amount_inr
+FROM recharges
+GROUP BY month, status
+ORDER BY month ASC, status ASC;
+"""
+
+run_query("Query 1: Subscriber & Price Metrics by Plan Type", query_1)
+run_query("Query 2: Churn Distribution by City", query_2)
+run_query("Query 3: Top 5 Highest Spending Customers (Successful Transactions)", query_3)
+run_query("Query 4: Monthly Recharges Trend & Status Breakdown", query_4)
+
+conn.close()
+
+Output:
+=== Query 1: Subscriber & Price Metrics by Plan Type ===
+plan_name	total_subscribers	avg_monthly_recharge	avg_tenure_months
+0	Premium Plus	228	1072.71	31.62
+1	Premium	354	857.69	27.15
+2	Standard HD	420	643.45	23.54
+3	Standard	573	489.79	21.04
+4	Basic	521	326.65	17.49
+5	Basic Lite	304	224.47	19.84
+
+
+==================================================
+
+=== Query 2: Churn Distribution by City ===
+city	total_subscribers	churned_subscribers	churn_rate_percent
+0	Chennai	391	95	24.30
+1	Hyderabad	262	63	24.05
+2	Bengaluru	386	83	21.50
+3	Mumbai	524	112	21.37
+4	Pune	245	51	20.82
+5	Delhi	436	84	19.27
+6	Kolkata	156	26	16.67
+
+==================================================
+
+=== Query 3: Top 5 Highest Spending Customers (Successful Transactions) ===
+subscriber_id	city	plan_id	successful_recharges_count	total_spent_inr
+0	TP02394	Bengaluru	P06	6	6876
+1	TP02264	Chennai	P06	6	6876
+2	TP02263	Delhi	P06	6	6876
+3	TP02232	Chennai	P06	6	6876
+4	TP02219	Hyderabad	P06	6	6876
+
+==================================================
+
+=== Query 4: Monthly Recharges Trend & Status Breakdown ===
+month	status	transaction_count	total_amount_inr
+0	2025-10	failed	243	135740
+1	2025-10	pending	13	7878
+2	2025-10	success	1711	982110
+3	2025-11	failed	208	114112
+4	2025-11	pending	24	13556
+5	2025-11	success	1825	1041122
+6	2025-12	failed	225	119683
+7	2025-12	pending	22	13057
+8	2025-12	success	1897	1077366
+9	2026-01	failed	260	146169
+10	2026-01	pending	19	9563
+11	2026-01	success	1938	1086415
+12	2026-02	failed	244	140228
+13	2026-02	pending	19	12313
+14	2026-02	success	2005	1117929
+15	2026-03	failed	242	136789
+16	2026-03	pending	24	14454
+17	2026-03	success	2066	1152631
+
+==================================================

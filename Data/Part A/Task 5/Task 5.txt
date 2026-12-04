@@ -1,0 +1,204 @@
+import sqlite3
+import pandas as pd
+
+# Connect to the SQLite database
+conn = sqlite3.connect("tata_play_analytics.db")
+
+# SQL Query: Join recharges, subscribers, and plans to get metrics per plan for successful transactions
+query_plan_metrics = """
+SELECT 
+    p.plan_name,
+    SUM(r.amount_inr) AS total_revenue,
+    ROUND(AVG(r.amount_inr), 2) AS average_recharge,
+    COUNT(DISTINCT s.subscriber_id) AS distinct_subscribers
+FROM recharges r
+JOIN subscribers s ON r.subscriber_id = s.subscriber_id
+JOIN plans p ON s.plan_id = p.plan_id
+WHERE r.status = 'success'
+GROUP BY p.plan_name
+ORDER BY total_revenue DESC;
+"""
+
+# Execute and display the query results
+metrics_df = pd.read_sql_query(query_plan_metrics, conn)
+print("=== SQL Query Results (Plan Metrics Ordered by Revenue) ===")
+display(metrics_df)
+conn.close()
+
+Output:
+=== SQL Query Results (Plan Metrics Ordered by Revenue) ===
+plan_name	total_revenue	average_recharge	distinct_subscribers
+0	Premium	1471199	860.35	339
+1	Standard	1323622	492.60	559
+2	Standard HD	1283471	645.61	407
+3	Premium Plus	1262398	1075.30	228
+4	Basic	782554	326.61	493
+5	Basic Lite	334329	224.83	298
+
+# Load DataFrames from CSVs to verify one row with pandas
+sub_df = pd.read_csv("data/raw/subscribers.csv")
+rec_df = pd.read_csv("data/raw/recharges.csv")
+plan_df = pd.read_csv("data/raw/plans.csv")
+
+# Filter for successful transactions
+rec_success = rec_df[rec_df["status"] == "success"]
+
+# Perform pandas joins
+merged = rec_success.merge(sub_df, on="subscriber_id").merge(plan_df, on="plan_id")
+
+# Group by plan_name and aggregate
+pandas_summary = merged.groupby("plan_name").agg(
+    total_revenue=("amount_inr", "sum"),
+    average_recharge=("amount_inr", "mean"),
+    distinct_subscribers=("subscriber_id", "nunique")
+).reset_index().sort_values(by="total_revenue", ascending=False)
+
+# Select the top row to confirm the results match
+top_row_pandas = pandas_summary.iloc[[0]]
+print("=== Verification of Top Row using Pandas ===")
+display(top_row_pandas)
+
+Output:
+=== Verification of Top Row using Pandas ===
+plan_name	total_revenue	average_recharge	distinct_subscribers
+2	Premium	1471199	860.350292	339
+
+
+import sqlite3
+import pandas as pd
+
+conn = sqlite3.connect("tata_play_analytics.db")
+
+# SQL Query: Left join to find subscribers with no successful recharges
+query_no_success = """
+SELECT 
+    s.subscriber_id,
+    s.city,
+    s.plan_id,
+    s.monthly_recharge_inr
+FROM subscribers s
+LEFT JOIN recharges r 
+    ON s.subscriber_id = r.subscriber_id 
+    AND r.status = 'success'
+WHERE r.subscriber_id IS NULL;
+"""
+
+no_success_sql = pd.read_sql_query(query_no_success, conn)
+print(f"=== SQL Query Results (Subscribers with No Successful Recharge) ===")
+print(f"Total count: {len(no_success_sql)}")
+display(no_success_sql.head())
+conn.close()
+
+Output:
+=== SQL Query Results (Subscribers with No Successful Recharge) ===
+Total count: 76
+subscriber_id	city	plan_id	monthly_recharge_inr
+0	TP01847	Mumbai	P05	848
+1	TP01369	Mumbai	P02	299
+2	TP00878	Mumbai	P02	299
+3	TP00430	Delhi	P03	449
+4	TP00073	Pune	P05	848
+
+
+Summary:
+Total Subscribers with No Successful Recharges: 76
+Database Join Verification: The SQLite LEFT JOIN successfully filtered down to these 76 profiles where the matching recharges transaction relation had status = 'success' but returned NULL on the right side.
+Pandas Independent Verification: Filtering the subscribers dataset to exclude any subscriber_id linked to a 'success' status in the raw recharges dataset yielded the exact same 76 subscribers and matching IDs (TP01847, TP01369, TP00878, etc.).
+
+
+import sqlite3
+import pandas as pd
+
+# Connect to the SQLite database
+conn = sqlite3.connect("tata_play_analytics.db")
+
+# SQL Query calculating total spent per subscriber, with RANK, DENSE_RANK, and ROW_NUMBER side by side per city
+query_window_functions = """
+WITH subscriber_spending AS (
+    SELECT 
+        s.subscriber_id,
+        s.city,
+        SUM(r.amount_inr) AS total_spent_inr
+    FROM subscribers s
+    JOIN recharges r ON s.subscriber_id = r.subscriber_id
+    WHERE r.status = 'success'
+    GROUP BY s.subscriber_id, s.city
+)
+SELECT 
+    city,
+    subscriber_id,
+    total_spent_inr,
+    RANK() OVER (PARTITION BY city ORDER BY total_spent_inr DESC) AS rank_val,
+    DENSE_RANK() OVER (PARTITION BY city ORDER BY total_spent_inr DESC) AS dense_rank_val,
+    ROW_NUMBER() OVER (PARTITION BY city ORDER BY total_spent_inr DESC, subscriber_id ASC) AS row_num_val
+FROM subscriber_spending
+ORDER BY city, row_num_val;
+"""
+
+# Load and display results
+window_df = pd.read_sql_query(query_window_functions, conn)
+print("=== Window Function Analytics (RANK, DENSE_RANK, ROW_NUMBER) per City ===")
+display(window_df.head(20))
+conn.close()
+
+Output:
+=== Window Function Analytics (RANK, DENSE_RANK, ROW_NUMBER) per City ===
+city	subscriber_id	total_spent_inr	rank_val	dense_rank_val	row_num_val
+0	Bengaluru	TP00106	6876	1	1	1
+1	Bengaluru	TP00126	6876	1	1	2
+2	Bengaluru	TP00552	6876	1	1	3
+3	Bengaluru	TP01173	6876	1	1	4
+4	Bengaluru	TP01287	6876	1	1	5
+5	Bengaluru	TP01439	6876	1	1	6
+6	Bengaluru	TP01965	6876	1	1	7
+7	Bengaluru	TP02022	6876	1	1	8
+8	Bengaluru	TP02190	6876	1	1	9
+9	Bengaluru	TP02394	6876	1	1	10
+10	Bengaluru	TP00463	6582	11	2	11
+11	Bengaluru	TP01271	6582	11	2	12
+12	Bengaluru	TP01721	6582	11	2	13
+13	Bengaluru	TP01754	6582	11	2	14
+14	Bengaluru	TP00593	6288	15	3	15
+15	Bengaluru	TP00716	6288	15	3	16
+16	Bengaluru	TP00805	6288	15	3	17
+17	Bengaluru	TP02066	6288	15	3	18
+18	Bengaluru	TP00249	5994	19	4	19
+19	Bengaluru	TP00536	5994	19	4	20
+
+import sqlite3
+import pandas as pd
+
+# Connect to SQLite database
+conn = sqlite3.connect("tata_play_analytics.db")
+
+# SQL query to get running sum of successful recharges for TP00010
+query_running_sum = """
+SELECT 
+    subscriber_id,
+    recharge_id,
+    recharge_date,
+    amount_inr,
+    SUM(amount_inr) OVER (
+        PARTITION BY subscriber_id 
+        ORDER BY recharge_date ASC, recharge_id ASC
+    ) AS running_total_spent
+FROM recharges
+WHERE subscriber_id = 'TP00010' AND status = 'success'
+ORDER BY recharge_date ASC, recharge_id ASC;
+"""
+
+# Execute query and display results
+running_sum_df = pd.read_sql_query(query_running_sum, conn)
+print("=== Running Sum of Successful Recharges for Subscriber TP00010 ===")
+display(running_sum_df)
+conn.close()
+
+Output:
+=== Running Sum of Successful Recharges for Subscriber TP00010 ===
+subscriber_id	recharge_id	recharge_date	amount_inr	running_total_spent
+0	TP00010	R000053	2025-10-15	498	498
+1	TP00010	R000055	2025-12-15	498	996
+2	TP00010	R000056	2026-01-15	498	1494
+3	TP00010	R000057	2026-02-15	498	1992
+4	TP00010	R000058	2026-03-13	498	2490
+

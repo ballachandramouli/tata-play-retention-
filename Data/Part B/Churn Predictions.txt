@@ -1,0 +1,84 @@
+1. Frame the problem:
+
+Project Framing Questions & Key Insights
+Framing Question	Project Mapping & Answers
+1. Who are the primary stakeholders, and what are their core objectives?	The primary stakeholders are the Customer Support Operations and Retention Marketing Teams at Tata Play. Their objectives are to reduce subscriber churn, streamline transactional analytics, and speed up policy resolution using our unified dataset.
+2. What data cleaning and structural rules ensure analytic consistency?	Exact duplicate subscribers and recharges have been removed; orphaned transactions are purged. Payment statuses are mapped to lowercase (success, failed, pending), text-based INR values are standardized to numbers, and invalid subscriber ages outside [10, 100] are converted to null values.
+3. What is the verified subset of subscribers with zero successful recharges?	There are exactly 76 subscribers with no successful recharge history. Both an SQLite LEFT JOIN and an independent pandas conditional lookup confirm this precise customer cohort down to the ID.
+4. How does customer spending behave across different subscription tiers?	Successful recharges aggregate to distinct customer spending metrics, where the Premium plan generates the highest cumulative revenue ( 1,471,199 INR ), validated identically by both Pandas aggregates and relational SQL queries.
+5. How are support-ticket classifications set up to aid operations?
+
+2. Modelling table, split, leakage
+a.  Feature Engineering & Stratified Splits
+We will construct three analytical features from the transaction histories of each subscriber:
+
+total_success_recharges: Total count of successful transactions.
+total_failed_recharges: Total count of failed transactions.
+total_recharge_revenue: Sum of successful transaction amounts.
+
+b. 
+import pandas as pd
+import numpy as np
+from sklearn.model_selection import train_test_split
+
+# Load cleaned datasets
+subs_df = pd.read_csv("data/raw/subscribers.csv")
+rec_df = pd.read_csv("data/raw/recharges.csv")
+
+# Calculate recharge aggregations
+rec_agg = rec_df.groupby("subscriber_id").agg(
+    total_success_recharges=("status", lambda s: (s == "success").sum()),
+    total_failed_recharges=("status", lambda s: (s == "failed").sum()),
+    total_recharge_revenue=("amount_inr", lambda a: a[rec_df.loc[a.index, "status"] == "success"].sum())
+).reset_index()
+
+# Merge engineered features with main subscriber records
+subs_features = subs_df.merge(rec_agg, on="subscriber_id", how="left").fillna({
+    "total_success_recharges": 0,
+    "total_failed_recharges": 0,
+    "total_recharge_revenue": 0
+})
+
+# Standard Stratified Train-Val-Test Split (70-15-15)
+train_df, temp_df = train_test_split(
+    subs_features, test_size=0.30, stratify=subs_features["churned"], random_state=42
+)
+val_df, test_df = train_test_split(
+    temp_df, test_size=0.50, stratify=temp_df["churned"], random_state=42
+)
+
+print(f"Train size: {train_df.shape[0]} rows")
+print(f"Validation size: {val_df.shape[0]} rows")
+print(f"Test size: {test_df.shape[0]} rows")
+
+Output:
+Train size: 1680 rows
+Validation size: 360 rows
+Test size: 360 rows
+
+c.  
+Detecting and Proving Data Leakage
+Data leakage occurs when target-correlated information from the future (which wouldn't be available at the point of prediction in real operations) is included as features in the training dataset.
+
+Let's analyze the feature next_cycle_recharge_inr. According to the generator rules, if a subscriber churns, they do not have a next cycle recharge. Therefore, having a missing or non-missing value in next_cycle_recharge_inr directly leaks the outcome. Let's prove this statistically.
+
+d. 
+# Calculate relationship between missing next_cycle_recharge_inr and the target churned
+missing_next_recharge = subs_features["next_cycle_recharge_inr"].isna()
+churn_distribution = pd.crosstab(missing_next_recharge, subs_features["churned"], rownames=["Is Next Cycle Recharge Missing?"], colnames=["Churned"])
+
+print("=== Leakage Proof Matrix ===")
+display(churn_distribution)
+
+# Perfect correlation metric
+leakage_correlation = subs_features["next_cycle_recharge_inr"].isna().corr(subs_features["churned"])
+print(f"\nCorrelation between 'Missing Next Cycle Recharge' and 'Churned': {leakage_correlation:.6f}")
+
+Output:
+=== Leakage Proof Matrix ===
+Churned	0	1
+Is Next Cycle Recharge Missing?		
+False	1886	0
+True	0	514
+
+Correlation between 'Missing Next Cycle Recharge' and 'Churned': 1.000000
