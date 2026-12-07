@@ -1,0 +1,51 @@
+import numpy as np
+import pandas as pd
+from sklearn.linear_model import LinearRegression, Ridge
+from sklearn.preprocessing import StandardScaler
+
+# Prepare data matrices using the 1508 training rows
+# (re-standardized inside subsamples to prevent leakages)
+features_sub = ['tenure_months', 'hours_watched_per_week', 'hd_hours_per_week', 'sports_hours_per_week', 'channels_watched', 'monthly_recharge_inr']
+
+# We will draw 5 random 80% subsamples of our training rows
+n_subsamples = 5
+lr_coefs = []
+ridge_coefs = []
+
+# Using a fixed seed for reproducible subsampling splits
+np.random.seed(42)
+for i in range(n_subsamples):
+    # Sample 80% of the training index
+    subsample_df = X_train_col.sample(frac=0.8, replace=False, random_state=42 + i)
+    y_subsample = y_train_col.loc[subsample_df.index]
+    
+    # Scale features locally
+    scaler_sub = StandardScaler()
+    X_sub_scaled = scaler_sub.fit_transform(subsample_df[features_sub])
+    
+    # Fit Linear Regression
+    lr_model = LinearRegression()
+    lr_model.fit(X_sub_scaled, y_subsample)
+    lr_coefs.append(lr_model.coef_[features_sub.index('hours_watched_per_week')])
+    
+    # Fit Ridge Regression (alpha=1.0)
+    ridge_model = Ridge(alpha=1.0)
+    ridge_model.fit(X_sub_scaled, y_subsample)
+    ridge_coefs.append(ridge_model.coef_[features_sub.index('hours_watched_per_week')])
+
+lr_coefs = np.array(lr_coefs)
+ridge_coefs = np.array(ridge_coefs)
+
+print("=== Coefficient Stability Results (Over 5 Subsamples) ===")
+print(f"Linear Regression 'hours_watched_per_week' Coefficient:")
+print(f"  Mean: {lr_coefs.mean():.4f} | Std Dev (population): {lr_coefs.std():.4f}")
+print(f"Ridge Regression 'hours_watched_per_week' Coefficient:")
+print(f"  Mean: {ridge_coefs.mean():.4f} | Std Dev (population): {ridge_coefs.std():.4f}")
+
+
+Output:
+=== Coefficient Stability Results (Over 5 Subsamples) ===
+Linear Regression 'hours_watched_per_week' Coefficient:
+  Mean: 0.7970 | Std Dev (population): 3.0568
+Ridge Regression 'hours_watched_per_week' Coefficient:
+  Mean: 77.8263 | Std Dev (population): 1.4387

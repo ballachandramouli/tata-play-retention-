@@ -1,0 +1,18 @@
+Project Limitations & Operational Next Steps
+To ensure transparency and maintain rigorous analytical compliance, the following limitations of this current capstone development pipeline are formally documented along with corresponding production recommendations:
+
+1. Synthetic Data Constraints
+Limitation: All datasets, transaction history metrics, and policy files are deterministically simulated using randomized generation engines rather than representing authentic customer interactions.
+Next Step: Transition the data pipes to ingest real warehouse feeds (e.g., Snowflake, BigQuery, or transactional databases) while implementing anonymization rules for PII compliance.
+2. Single-Month Observation Window
+Limitation: The model's target classification is defined strictly around a single training window ending in March 2026 with churn observations localized in April 2026. This ignores monthly macro seasonality trends.
+Next Step: Implement a rolling multi-window cross-validation strategy, aggregating subscription transactions over dynamic relative timeframes (e.g., last 30, 60, and 90 days relative to active billing cycles).
+3. Deterministic Mock Classifier
+Limitation: Support ticket category categorization is handled via a keyword-based MockLLM wrapper rather than a live, fine-tuned transformer or Large Language Model.
+Next Step: Deploy a hosted model endpoint (such as gemini-2.5-flash-lite or a custom BERT-based classifier) connected to a vector routing framework to dynamically route complaints with high confidence.
+4. Test-Set Churn Outcome Leakage
+Limitation: The top 15 priority list extracted for retention briefs relies on historical subscribers whose ultimate outcome (churned = 1 or closure_request_logged = 'Yes') is already confirmed in the database.
+Next Step: Re-architect the retention workflow to process live batches of active, pre-churn subscribers dynamically based on high risk-probability threshold triggers prior to actual subscription expiration.
+5. Marginal Retrieval Boundary (Thin Similarity Gap)
+Limitation: The dynamic similarity threshold of 0.319 leaves a thin operational gap (approximately 0.03) between the minimum answerable query similarity (0.334) and the maximum out-of-domain noise (0.303).
+Next Step: Refine the RAG pipeline by transitioning to a dense hybrid search architecture (combining sparse BM25 indexing with dense embeddings) and incorporating query expansion to maximize separation between relevant and irrelevant contexts.

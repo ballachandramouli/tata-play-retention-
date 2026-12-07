@@ -1,0 +1,84 @@
+import numpy as np
+import pandas as pd
+from sklearn.metrics import confusion_matrix
+
+# Get predicted probabilities on validation set using our clean pipeline (Random Forest without leakage)
+# We fit on the full train set with clean features and predict on val
+clean_pipeline.fit(X_train_clean, y_train)
+y_val_probs = clean_pipeline.predict_proba(val[clean_features])[:, 1]
+
+# Define the cost function params
+cost_fn = 1200
+cost_fp = 300
+
+thresholds = np.arange(0.10, 0.95, 0.05)
+val_results = []
+
+print("=== Threshold Optimization on Validation Set ===")
+for t in thresholds:
+    y_val_pred_t = (y_val_probs >= t).astype(int)
+    tn, fp, fn, tp = confusion_matrix(y_val, y_val_pred_t).ravel()
+    
+    total_cost = (cost_fn * fn) + (cost_fp * fp)
+    val_results.append({
+        'threshold': t,
+        'fp': fp,
+        'fn': fn,
+        'cost': total_cost
+    })
+    print(f"Threshold: {t:.2f} | FPs (Needless Offers): {fp:<3} | FNs (Missed Churners): {fn:<3} | Total Cost: INR {total_cost:,}")
+
+val_df = pd.DataFrame(val_results)
+best_idx = val_df['cost'].idxmin()
+best_row = val_df.iloc[best_idx]
+best_threshold = best_row['threshold']
+
+print(f"\nCheapest Validation Threshold: {best_threshold:.2f} (Total Cost: INR {best_row['cost']:,})")
+
+Output:
+=== Threshold Optimization on Validation Set ===
+Threshold: 0.10 | FPs (Needless Offers): 242 | FNs (Missed Churners): 8   | Total Cost: INR 82,200
+Threshold: 0.15 | FPs (Needless Offers): 166 | FNs (Missed Churners): 13  | Total Cost: INR 65,400
+Threshold: 0.20 | FPs (Needless Offers): 131 | FNs (Missed Churners): 19  | Total Cost: INR 62,100
+Threshold: 0.25 | FPs (Needless Offers): 97  | FNs (Missed Churners): 26  | Total Cost: INR 60,300
+Threshold: 0.30 | FPs (Needless Offers): 80  | FNs (Missed Churners): 31  | Total Cost: INR 61,200
+Threshold: 0.35 | FPs (Needless Offers): 56  | FNs (Missed Churners): 41  | Total Cost: INR 66,000
+Threshold: 0.40 | FPs (Needless Offers): 42  | FNs (Missed Churners): 46  | Total Cost: INR 67,800
+Threshold: 0.45 | FPs (Needless Offers): 28  | FNs (Missed Churners): 57  | Total Cost: INR 76,800
+Threshold: 0.50 | FPs (Needless Offers): 25  | FNs (Missed Churners): 63  | Total Cost: INR 83,100
+Threshold: 0.55 | FPs (Needless Offers): 16  | FNs (Missed Churners): 74  | Total Cost: INR 93,600
+Threshold: 0.60 | FPs (Needless Offers): 9   | FNs (Missed Churners): 81  | Total Cost: INR 99,900
+Threshold: 0.65 | FPs (Needless Offers): 6   | FNs (Missed Churners): 88  | Total Cost: INR 107,400
+Threshold: 0.70 | FPs (Needless Offers): 4   | FNs (Missed Churners): 94  | Total Cost: INR 114,000
+Threshold: 0.75 | FPs (Needless Offers): 0   | FNs (Missed Churners): 100 | Total Cost: INR 120,000
+Threshold: 0.80 | FPs (Needless Offers): 0   | FNs (Missed Churners): 102 | Total Cost: INR 122,400
+Threshold: 0.85 | FPs (Needless Offers): 0   | FNs (Missed Churners): 103 | Total Cost: INR 123,600
+Threshold: 0.90 | FPs (Needless Offers): 0   | FNs (Missed Churners): 103 | Total Cost: INR 123,600
+
+Cheapest Validation Threshold: 0.25 (Total Cost: INR 60,300.0)
+
+
+# Evaluate the final chosen threshold on the unseen Test Set
+y_test_probs = clean_pipeline.predict_proba(test[clean_features])[:, 1]
+y_test_pred_opt = (y_test_probs >= best_threshold).astype(int)
+
+tn_t, fp_t, fn_t, tp_t = confusion_matrix(y_test, y_test_pred_opt).ravel()
+test_cost = (cost_fn * fn_t) + (cost_fp * fp_t)
+
+print("=== Final Evaluation on Test Set ===")
+print(f"Using Optimized Threshold: {best_threshold:.2f}")
+print(f"Accuracy:                  {accuracy_score(y_test, y_test_pred_opt):.3f}")
+print(f"F1-Score:                  {f1_score(y_test, y_test_pred_opt):.3f}")
+print(f"False Positives (Needless): {fp_t}")
+print(f"False Negatives (Missed):   {fn_t}")
+print(f"Total Business Cost:       INR {test_cost:,}")
+
+
+Output:
+=== Final Evaluation on Test Set ===
+Using Optimized Threshold: 0.25
+Accuracy:                  0.744
+F1-Score:                  0.559
+False Positives (Needless): 98
+False Negatives (Missed):   25
+Total Business Cost:       INR 59,400

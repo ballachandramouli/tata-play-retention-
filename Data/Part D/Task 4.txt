@@ -1,0 +1,234 @@
+import os
+import glob
+import pandas as pd
+import numpy as np
+import chromadb
+from chromadb.utils import embedding_functions
+
+# Re-initialize client and define embedding helper
+chroma_client = chromadb.Client()
+embedding_func = embedding_functions.SentenceTransformerEmbeddingFunction(model_name="all-MiniLM-L6-v2")
+
+def load_and_chunk_policies_strict(policy_dir, chunk_size=400, chunk_overlap=60):
+    chunks = []
+    metadata = []
+    ids = []
+
+    # Glob policy documents
+    policy_files = glob.glob(os.path.join(policy_dir, "*.txt"))
+    for filepath in policy_files:
+        filename = os.path.basename(filepath)
+        with open(filepath, "r", encoding="utf-8") as f:
+            content = f.read()
+
+        # Exact slide chunking
+        start = 0
+        chunk_idx = 0
+        while start < len(content):
+            end = start + chunk_size
+            chunk = content[start:end]
+            chunks.append(chunk)
+            metadata.append({"source": filename, "chunk_index": chunk_idx})
+            ids.append(f"{filename}_chunk_{chunk_idx}")
+            start += (chunk_size - chunk_overlap)
+            chunk_idx += 1
+            
+    return chunks, metadata, ids
+
+# Extract chunks using size 400 and overlap 60
+chunks, metadata, ids = load_and_chunk_policies_strict("data/policies", chunk_size=400, chunk_overlap=60)
+
+# Create a new Chroma collection specifying cosine distance space metadata
+try:
+    chroma_client.delete_collection(name="policies_cosine_400")
+except Exception:
+    pass
+
+coll_cosine = chroma_client.create_collection(
+    name="policies_cosine_400", 
+    embedding_function=embedding_func,
+    metadata={"hnsw:space": "cosine"}
+)
+coll_cosine.add(documents=chunks, metadatas=metadata, ids=ids)
+print(f"Indexed {len(chunks)} chunks into policies_cosine_400 collection with Cosine Space metrics.")
+
+Output:
+Indexed 14 chunks into policies_cosine_400 collection with Cosine Space metrics.
+
+# Load the 16 evaluation reference questions
+eval_df = pd.read_csv("data/raw/policy_eval.csv")
+
+eval_results = []
+for idx, row in eval_df.iterrows():
+    q = row["question"]
+    exp_file = row["expected_file"]
+    exp_fact = row["expected_fact"]
+    
+    # Retrieve top 1 candidate from the collection
+    res = coll_cosine.query(query_texts=[q], n_results=1)
+    
+    if res["distances"] and len(res["distances"][0]) > 0:
+        # Chroma's cosine distance = 1 - cosine_similarity
+        distance = res["distances"][0][0]
+        similarity = 1.0 - distance
+        top_doc = res["documents"][0][0]
+        top_source = res["metadatas"][0][0]["source"]
+    else:
+        similarity = -1.0
+        top_doc = ""
+        top_source = "None"
+        
+    is_answerable = str(exp_file).strip() != "" and not pd.isna(exp_file)
+    eval_results.append({
+        "question": q,
+        "expected_file": exp_file,
+        "expected_fact": exp_fact,
+        "is_answerable": is_answerable,
+        "retrieved_source": top_source,
+        "cosine_similarity": round(similarity, 4),
+        "document_text": top_doc
+    })
+
+eval_results_df = pd.DataFrame(eval_results)
+
+print("=== SIMILARITY SCORES FOR ANSWERABLE QUESTIONS ===")
+display(eval_results_df[eval_results_df["is_answerable"] == True][["question", "retrieved_source", "cosine_similarity"]])
+
+print("\n=== SIMILARITY SCORES FOR UNANSWERABLE (OUT-OF-DOMAIN) QUESTIONS ===")
+display(eval_results_df[eval_results_df["is_answerable"] == False][["question", "cosine_similarity"]])
+
+Output:
+=== SIMILARITY SCORES FOR ANSWERABLE QUESTIONS ===
+question	retrieved_source	cosine_similarity
+0	My top-up money was deducted but the recharge ...	recharge_and_refund_policy.txt	0.6366
+1	I paid cash at a shop and need my money return...	recharge_and_refund_policy.txt	0.5745
+2	I topped up the wrong customer ID by mistake. ...	recharge_and_refund_policy.txt	0.4385
+3	What happens if my automatic payment does not ...	recharge_and_refund_policy.txt	0.4531
+4	Can I switch to a cheaper pack right away?	plan_change_policy.txt	0.4919
+5	How many extra channel packs can I keep at once?	plan_change_policy.txt	0.4072
+6	What does it cost to get an HD capable box if ...	plan_change_policy.txt	0.6169
+7	Which discount does a long-term subscriber who...	retention_offers_policy.txt	0.6119
+8	Can a customer take two offers back to back?	retention_offers_policy.txt	0.4822
+9	My picture keeps breaking up and freezing. Wha...	technical_support_policy.txt	0.3340
+10	How soon does an engineer visit a Premium cust...	technical_support_policy.txt	0.5398
+11	What is the fee for not sending the set top bo...	cancellation_policy.txt	0.5757
+
+
+=== SIMILARITY SCORES FOR UNANSWERABLE (OUT-OF-DOMAIN) QUESTIONS ===
+question	cosine_similarity
+12	Who won the cricket world cup final?	0.1850
+13	Give me a recipe for paneer butter masala.	0.1115
+14	Does the company offer a student discount?	0.2954
+15	Is international roaming available on the mobi...	0.3037
+
+
+# Select rejection threshold separating answerable and unanswerable
+ans_scores = eval_results_df[eval_results_df["is_answerable"] == True]["cosine_similarity"]
+unans_scores = eval_results_df[eval_results_df["is_answerable"] == False]["cosine_similarity"]
+
+min_ans = ans_scores.min()
+max_unans = unans_scores.max()
+
+# Optimal boundary calculated dynamically from cosine distance distributions
+rejection_threshold = round((min_ans + max_unans) / 2.0, 3)
+print(f"Minimum Answerable Similarity Score: {min_ans}")
+print(f"Maximum Unanswerable Similarity Score: {max_unans}")
+print(f"Recommended Threshold Limit: {rejection_threshold}")
+
+
+Ouput:
+Minimum Answerable Similarity Score: 0.334
+Maximum Unanswerable Similarity Score: 0.3037
+Recommended Threshold Limit: 0.319
+
+FALLBACK_SENTENCE = "I'm sorry, I cannot find relevant information in the provided policies to answer your question."
+
+def policy_assistant_rag(query, collection, threshold=rejection_threshold):
+    res = collection.query(query_texts=[query], n_results=1)
+    
+    if res["distances"] and len(res["distances"][0]) > 0:
+        distance = res["distances"][0][0]
+        similarity = 1.0 - distance
+        
+        if similarity >= threshold:
+            # Under grounded mode, prompt the LLM using the retrieved context
+            retrieved_chunk = res["documents"][0][0]
+            source = res["metadatas"][0][0]["source"]
+            return {
+                "response": f"[Grounded Response using {source}]: " + retrieved_chunk[:180] + "...",
+                "source": source,
+                "similarity": round(similarity, 4)
+            }
+            
+    return {
+        "response": FALLBACK_SENTENCE,
+        "source": "None (Fallback Triggered)",
+        "similarity": round(similarity, 4) if 'similarity' in locals() else 0.0
+    }
+
+# Test evaluation demonstrating RAG execution with threshold filter
+print("=== Demonstration of Policy Assistant RAG with Fallback ===")
+for idx, row in eval_results_df.head(15).iterrows():
+    q = row["question"]
+    rag_res = policy_assistant_rag(q, coll_cosine)
+    print(f"Query: {q}")
+    print(f"  Result: {rag_res['response']}")
+    print(f"  Similarity: {rag_res['similarity']} | Source: {rag_res['source']}\n")
+
+Ouput:
+Query: I paid cash at a shop and need my money returned. How long does that take?
+  Result: [Grounded Response using recharge_and_refund_policy.txt]: Recharge and Refund Policy. A recharge is marked successful only after the payment gateway confirms the debit and the subscription is extended. If the amount is debited but the rec...
+  Similarity: 0.5745 | Source: recharge_and_refund_policy.txt
+
+Query: I topped up the wrong customer ID by mistake. Can the payment be moved?
+  Result: [Grounded Response using recharge_and_refund_policy.txt]: scriber's bank account after verification, within 10 working days. A recharge made on the wrong subscriber ID can be transferred to the correct ID only within 24 hours of the payme...
+  Similarity: 0.4385 | Source: recharge_and_refund_policy.txt
+
+Query: What happens if my automatic payment does not go through?
+  Result: [Grounded Response using recharge_and_refund_policy.txt]:  with the payment reference. Recharge amounts are not refunded once the cycle has started, except for service outages longer than 72 continuous hours, which are credited as free da...
+  Similarity: 0.4531 | Source: recharge_and_refund_policy.txt
+
+Query: Can I switch to a cheaper pack right away?
+  Result: [Grounded Response using plan_change_policy.txt]: Plan Change Policy. A subscriber may upgrade the plan at any time and the new plan starts immediately; the unused balance of the old plan is adjusted against the new price. A downg...
+  Similarity: 0.4919 | Source: plan_change_policy.txt
+
+Query: How many extra channel packs can I keep at once?
+  Result: [Grounded Response using plan_change_policy.txt]: ed at the start of a cycle. A subscriber can hold a maximum of 3 add-on packs at a time. Moving from a standard definition plan to an HD plan needs an HD-capable set top box; the b...
+  Similarity: 0.4072 | Source: plan_change_policy.txt
+
+Query: What does it cost to get an HD capable box if I am on a Standard plan?
+  Result: [Grounded Response using plan_change_policy.txt]: ed at the start of a cycle. A subscriber can hold a maximum of 3 add-on packs at a time. Moving from a standard definition plan to an HD plan needs an HD-capable set top box; the b...
+  Similarity: 0.6169 | Source: plan_change_policy.txt
+
+Query: Which discount does a long-term subscriber who is likely to leave get?
+  Result: [Grounded Response using retention_offers_policy.txt]: Retention Offers Policy. Retention offers are made only to subscribers whose churn risk band is High or who have requested closure. A High risk subscriber with a tenure of 12 month...
+  Similarity: 0.6119 | Source: retention_offers_policy.txt
+
+Query: Can a customer take two offers back to back?
+  Result: [Grounded Response using retention_offers_policy.txt]: on desk and must be logged with the subscriber ID, the offer type and the reason. A subscriber who accepted an offer in the last 180 days is not eligible for another one.
+...
+  Similarity: 0.4822 | Source: retention_offers_policy.txt
+
+Query: My picture keeps breaking up and freezing. What will the company do first?
+  Result: [Grounded Response using technical_support_policy.txt]: Technical Support Policy. Signal loss and pixelation complaints are first handled by a remote refresh of the set top box, attempted within 2 hours of the call. If the problem conti...
+  Similarity: 0.334 | Source: technical_support_policy.txt
+
+Query: How soon does an engineer visit a Premium customer's home?
+  Result: [Grounded Response using technical_support_policy.txt]: Technical Support Policy. Signal loss and pixelation complaints are first handled by a remote refresh of the set top box, attempted within 2 hours of the call. If the problem conti...
+  Similarity: 0.5398 | Source: technical_support_policy.txt
+
+Query: What is the fee for not sending the set top box back after closing the account?
+  Result: [Grounded Response using cancellation_policy.txt]: . A closed account can be reopened with the same subscriber ID within 90 days, after any pending balance is cleared. After 90 days the account is archived and a new connection with...
+  Similarity: 0.5757 | Source: cancellation_policy.txt
+
+Query: Who won the cricket world cup final?
+  Result: I'm sorry, I cannot find relevant information in the provided policies to answer your question.
+  Similarity: 0.185 | Source: None (Fallback Triggered)
+
+Query: Give me a recipe for paneer butter masala.
+  Result: I'm sorry, I cannot find relevant information in the provided policies to answer your question.
+  Similarity: 0.1115 | Source: None (Fallback Triggered)
+
+Query: Does the company offer a student discount?
+  Result: I'm sorry, I cannot find relevant information in the provided policies to answer your question.
+  Similarity: 0.2954 | Source: None (Fallback Triggered)

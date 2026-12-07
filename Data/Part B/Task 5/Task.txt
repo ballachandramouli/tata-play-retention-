@@ -1,0 +1,62 @@
+from sklearn.model_selection import StratifiedKFold, GridSearchCV
+import numpy as np
+
+# Prepare stratified 5-fold cross-validation scheme
+cv_scheme = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+
+# 1. Logistic Regression Tuning
+lr_param_grid = {'classifier__C': [0.01, 0.1, 1, 10, 100]}
+lr_grid = GridSearchCV(
+    estimator=lr_pipeline,
+    param_grid=lr_param_grid,
+    scoring='f1',
+    cv=cv_scheme,
+    n_jobs=-1
+)
+lr_grid.fit(X_train_clean, y_train)
+
+print("=== Logistic Regression CV Tuning ===")
+for mean, std, params in zip(lr_grid.cv_results_['mean_test_score'], lr_grid.cv_results_['std_test_score'], lr_grid.cv_results_['params']):
+    print(f"C: {params['classifier__C']:<5} | Mean F1: {mean:.3f} (std: {std:.3f})")
+
+# 2. Random Forest Tuning
+# We will construct 45 combinations (e.g. 5 max_depths x 3 max_features x 3 n_estimators)
+rf_param_grid = {
+    'classifier__max_depth': [4, 6, 8, 10, 12],
+    'classifier__max_features': [3, 5, 8],
+    'classifier__n_estimators': [50, 100, 150]
+}
+
+rf_grid = GridSearchCV(
+    estimator=rf_pipeline,
+    param_grid=rf_param_grid,
+    scoring='f1',
+    cv=cv_scheme,
+    n_jobs=-1
+)
+rf_grid.fit(X_train_clean, y_train)
+
+print("\n=== Random Forest CV Tuning ===")
+best_rf_idx = rf_grid.best_index_
+print(f"Best RF Params: {rf_grid.best_params_}")
+print(f"Best RF Mean F1: {rf_grid.best_score_:.3f} (std: {rf_grid.cv_results_['std_test_score'][best_rf_idx]:.3f})")
+
+# Print a specific reference checkpoint from the forest grid for comparison if present
+# e.g., max_depth 8, max_features 5, n_estimators 100
+for score, std, params in zip(rf_grid.cv_results_['mean_test_score'], rf_grid.cv_results_['std_test_score'], rf_grid.cv_results_['params']):
+    if params['classifier__max_depth'] == 8 and params['classifier__max_features'] == 5 and params['classifier__n_estimators'] == 100:
+        print(f"\nReference RF (depth=8, max_features=5, n_estimators=100) F1: {score:.3f} (std: {std:.3f})")
+
+Output:
+=== Logistic Regression CV Tuning ===
+C: 0.01  | Mean F1: 0.313 (std: 0.071)
+C: 0.1   | Mean F1: 0.475 (std: 0.041)
+C: 1     | Mean F1: 0.480 (std: 0.048)
+C: 10    | Mean F1: 0.474 (std: 0.054)
+C: 100   | Mean F1: 0.473 (std: 0.052)
+
+=== Random Forest CV Tuning ===
+Best RF Params: {'classifier__max_depth': 8, 'classifier__max_features': 8, 'classifier__n_estimators': 150}
+Best RF Mean F1: 0.496 (std: 0.065)
+
+Reference RF (depth=8, max_features=5, n_estimators=100) F1: 0.398 (std: 0.045)

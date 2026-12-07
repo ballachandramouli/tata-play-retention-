@@ -1,0 +1,69 @@
+import pandas as pd
+import numpy as np
+from sklearn.metrics import recall_score, f1_score, confusion_matrix
+
+# 1. Random Forest - Test Evaluation with Optimized Threshold
+rf_pipeline.fit(X_train_clean, y_train)
+y_test_probs_rf = rf_pipeline.predict_proba(X_test_clean)[:, 1]
+
+# We sweep thresholds on validation specifically for Random Forest to find its optimal threshold
+rf_val_probs = rf_pipeline.predict_proba(val[clean_features])[:, 1]
+rf_val_costs = []
+for t in thresholds:
+    tn, fp, fn, tp = confusion_matrix(y_val, (rf_val_probs >= t).astype(int)).ravel()
+    rf_val_costs.append((1200 * fn) + (300 * fp))
+opt_t_rf = thresholds[np.argmin(rf_val_costs)]
+
+y_test_pred_rf = (y_test_probs_rf >= opt_t_rf).astype(int)
+tn_rf, fp_rf, fn_rf, tp_rf = confusion_matrix(y_test, y_test_pred_rf).ravel()
+cost_rf = (1200 * fn_rf) + (300 * fp_rf)
+recall_rf = recall_score(y_test, y_test_pred_rf)
+f1_rf = f1_score(y_test, y_test_pred_rf)
+
+# 2. Logistic Regression - Test Evaluation with Optimized Threshold
+lr_pipeline.fit(X_train_clean, y_train)
+y_test_probs_lr = lr_pipeline.predict_proba(X_test_clean)[:, 1]
+
+# Sweep thresholds on validation specifically for Logistic Regression to find its optimal threshold
+lr_val_probs = lr_pipeline.predict_proba(val[clean_features])[:, 1]
+lr_val_costs = []
+for t in thresholds:
+    tn, fp, fn, tp = confusion_matrix(y_val, (lr_val_probs >= t).astype(int)).ravel()
+    lr_val_costs.append((1200 * fn) + (300 * fp))
+opt_t_lr = thresholds[np.argmin(lr_val_costs)]
+
+y_test_pred_lr = (y_test_probs_lr >= opt_t_lr).astype(int)
+tn_lr, fp_lr, fn_lr, tp_lr = confusion_matrix(y_test, y_test_pred_lr).ravel()
+cost_lr = (1200 * fn_lr) + (300 * fp_lr)
+recall_lr = recall_score(y_test, y_test_pred_lr)
+f1_lr = f1_score(y_test, y_test_pred_lr)
+
+# 3. Naive Baselines
+# Total test instances: len(y_test)
+# Total true churners in test: y_test.sum()
+total_test = len(y_test)
+true_churners_test = y_test.sum()
+
+# No Action (Predict everyone stays, False Negatives = true_churners_test)
+cost_no_action = 1200 * true_churners_test
+
+# Offer Everyone (Predict everyone churns, False Positives = total_test - true_churners_test)
+cost_offer_everyone = 300 * (total_test - true_churners_test)
+
+# Print Summary Table
+summary_data = {
+    'Model': ['Random forest', 'Logistic regression', 'No action baseline', 'Offering everybody'],
+    'Threshold': [opt_t_rf, opt_t_lr, 'N/A', 'N/A'],
+    'Recall': [f"{recall_rf:.3f}", f"{recall_lr:.3f}", '0.000', '1.000'],
+    'F1': [f"{f1_rf:.3f}", f"{f1_lr:.3f}", '0.000', f"{f1_score(y_test, np.ones(total_test)):.3f}"],
+    'Cost': [f"INR {cost_rf:,}", f"INR {cost_lr:,}", f"INR {cost_no_action:,}", f"INR {cost_offer_everyone:,}"]
+}
+
+display(pd.DataFrame(summary_data))
+
+Output:
+	Model	            Threshold	Recall	F1	    Cost
+0	Random forest	    0.3	        0.680	0.556	INR 63,300
+1	Logistic regression	0.15	    0.864	0.530	INR 60,000
+2	No action baseline	N/A	        0.000	0.000	INR 123,600
+3	Offering everybody	N/A	        1.000	0.353	INR 113,100

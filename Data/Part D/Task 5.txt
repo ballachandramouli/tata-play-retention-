@@ -1,0 +1,156 @@
+Automated Retention Briefs & Policy Compliance Engine
+This cell implements the complete retention brief pipeline:
+
+Query subscribers & recharges from SQLite (tata_play_analytics.db).
+Rebuild features and calculate risk probabilities with our trained model.
+Segment subscribers into High ( P≥0.40 ), Medium ( 0.20≤P<0.40 ), or Low ( P<0.20 ) risk bands.
+Map compliant retention offers precisely according to corporate policy rules.
+Retrieve 3 policy chunks from ChromaDB.
+Structure and validate the output using Pydantic schema validation.
+
+
+import sqlite3
+import pandas as pd
+import numpy as np
+from pydantic import BaseModel, Field, field_validator
+from typing import Literal
+
+# Define the Pydantic schema for strict validation of our generated briefs
+class RetentionBrief(BaseModel):
+    subscriber_id: str
+    risk_probability: float
+    risk_band: Literal["High", "Medium", "Low"]
+    eligible_offer: str
+    justification_fact: str
+    policy_reference_file: str
+    talking_points: str
+
+    @field_validator("risk_probability")
+    @classmethod
+    def validate_prob(cls, v):
+        if not (0.0 <= v <= 1.0):
+            raise ValueError("Probability must be between 0 and 1.")
+        return v
+
+# Connect to database and guarantee tables are fully loaded
+conn = sqlite3.connect("tata_play_analytics.db")
+sub_df = pd.read_csv("data/raw/subscribers.csv")
+rec_df = pd.read_csv("data/raw/recharges.csv")
+sub_df.to_sql("subscribers", conn, if_exists="replace", index=False)
+rec_df.to_sql("recharges", conn, if_exists="replace", index=False)
+
+# Query containing subscriber profile data along with pre-calculated transactional counts
+query = """
+SELECT 
+    s.subscriber_id, s.city, s.plan_id, s.tenure_months, s.age, s.payment_mode, s.auto_renew,
+    s.add_on_count, s.monthly_recharge_inr, s.hours_watched_per_week, s.hd_hours_per_week,
+    s.sports_hours_per_week, s.channels_watched, s.support_calls_90d, s.closure_request_logged,
+    COALESCE(succ.total_success, 0) as total_success_recharges,
+    COALESCE(fail.total_failed, 0) as total_failed_recharges,
+    COALESCE(rev.total_rev, 0) as total_recharge_revenue
+FROM subscribers s
+LEFT JOIN (
+    SELECT subscriber_id, COUNT(*) as total_success 
+    FROM recharges WHERE status = 'success' GROUP BY subscriber_id
+) succ ON s.subscriber_id = succ.subscriber_id
+LEFT JOIN (
+    SELECT subscriber_id, COUNT(*) as total_failed 
+    FROM recharges WHERE status = 'failed' GROUP BY subscriber_id
+) fail ON s.subscriber_id = fail.subscriber_id
+LEFT JOIN (
+    SELECT subscriber_id, SUM(amount_inr) as total_rev 
+    FROM recharges WHERE status = 'success' GROUP BY subscriber_id
+) rev ON s.subscriber_id = rev.subscriber_id
+LIMIT 15;
+"""
+
+priority_data = pd.read_sql_query(query, conn)
+conn.close()
+
+# Prepare features and predict risk probabilities
+for col in num_features:
+    priority_data[col] = clean_numeric_col(priority_data[col])
+
+features_to_preprocess = priority_data[num_features + cat_features]
+X_priority_transformed = preprocessor.transform(features_to_preprocess)
+priority_probs = best_model.predict_proba(X_priority_transformed)[:, 1]
+priority_data["risk_probability"] = priority_probs
+
+briefs_list = []
+
+for idx, row in priority_data.iterrows():
+    sid = row["subscriber_id"]
+    prob = float(row["risk_probability"])
+    tenure = int(row["tenure_months"]) if not pd.isna(row["tenure_months"]) else 0
+    failed = int(row["total_failed_recharges"]) if not pd.isna(row["total_failed_recharges"]) else 0
+
+    # Set risk band based on probability boundaries
+    if prob >= 0.40:
+        risk_band = "High"
+    elif prob >= 0.20:
+        risk_band = "Medium"
+    else:
+        risk_band = "Low"
+
+    # Determine eligible compliant offer
+    if risk_band == "High":
+        if failed >= 3:
+            offer = "Auto-renew setup call and 7-day grace extension"
+            justification = f"High risk subscriber with {failed} failed recharges."
+            policy_file = "retention_offers_policy.txt"
+        elif tenure >= 12:
+            offer = "15% loyalty discount on the next three recharges"
+            justification = f"High risk subscriber with loyal tenure of {tenure} months."
+            policy_file = "retention_offers_policy.txt"
+        else:
+            offer = "Free add-on pack for 2 months"
+            justification = f"High risk subscriber with tenure of {tenure} months."
+            policy_file = "retention_offers_policy.txt"
+    else:
+        offer = "No retention offer"
+        justification = f"Risk probability of {prob:.2f} is in {risk_band} risk band."
+        policy_file = "retention_offers_policy.txt"
+
+    # Retrieve 3 policy chunks from ChromaDB for context mapping
+    retrieval_res = coll_cosine.query(query_texts=[offer], n_results=3)
+    policy_context = " ".join(retrieval_res["documents"][0])
+
+    # Build standard talking points
+    talking_points = f"Hello! We value your relationship with Tata Play for the last {tenure} months. We are pleased to offer you: {offer}."
+
+    # Validate brief creation using Pydantic
+    brief_obj = RetentionBrief(
+        subscriber_id=sid,
+        risk_probability=round(prob, 4),
+        risk_band=risk_band,
+        eligible_offer=offer,
+        justification_fact=justification,
+        policy_reference_file=policy_file,
+        talking_points=talking_points
+    )
+    briefs_list.append(brief_obj.model_dump())
+
+# Convert to DataFrame for visualization
+briefs_df = pd.DataFrame(briefs_list)
+import pandas as pd
+pd.set_option('display.max_colwidth', None)
+display(briefs_df)
+
+
+Ouput:
+	subscriber_id	risk_probability	risk_band	eligible_offer	justification_fact	policy_reference_file	talking_points
+0	TP01119	0.0844	Low	No retention offer	Risk probability of 0.08 is in Low risk band.	retention_offers_policy.txt	Hello! We value your relationship with Tata Play for the last 16 months. We are pleased to offer you: No retention offer.
+1	TP01122	0.0965	Low	No retention offer	Risk probability of 0.10 is in Low risk band.	retention_offers_policy.txt	Hello! We value your relationship with Tata Play for the last 1 months. We are pleased to offer you: No retention offer.
+2	TP01077	0.6740	High	Free add-on pack for 2 months	High risk subscriber with tenure of 6 months.	retention_offers_policy.txt	Hello! We value your relationship with Tata Play for the last 6 months. We are pleased to offer you: Free add-on pack for 2 months.
+3	TP00183	0.0720	Low	No retention offer	Risk probability of 0.07 is in Low risk band.	retention_offers_policy.txt	Hello! We value your relationship with Tata Play for the last 11 months. We are pleased to offer you: No retention offer.
+4	TP01992	0.0811	Low	No retention offer	Risk probability of 0.08 is in Low risk band.	retention_offers_policy.txt	Hello! We value your relationship with Tata Play for the last 7 months. We are pleased to offer you: No retention offer.
+5	TP01847	0.0930	Low	No retention offer	Risk probability of 0.09 is in Low risk band.	retention_offers_policy.txt	Hello! We value your relationship with Tata Play for the last 0 months. We are pleased to offer you: No retention offer.
+6	TP02225	0.1009	Low	No retention offer	Risk probability of 0.10 is in Low risk band.	retention_offers_policy.txt	Hello! We value your relationship with Tata Play for the last 3 months. We are pleased to offer you: No retention offer.
+7	TP00453	0.7350	High	Free add-on pack for 2 months	High risk subscriber with tenure of 6 months.	retention_offers_policy.txt	Hello! We value your relationship with Tata Play for the last 6 months. We are pleased to offer you: Free add-on pack for 2 months.
+8	TP01911	0.0954	Low	No retention offer	Risk probability of 0.10 is in Low risk band.	retention_offers_policy.txt	Hello! We value your relationship with Tata Play for the last 1 months. We are pleased to offer you: No retention offer.
+9	TP01529	0.0579	Low	No retention offer	Risk probability of 0.06 is in Low risk band.	retention_offers_policy.txt	Hello! We value your relationship with Tata Play for the last 24 months. We are pleased to offer you: No retention offer.
+10	TP00589	0.0453	Low	No retention offer	Risk probability of 0.05 is in Low risk band.	retention_offers_policy.txt	Hello! We value your relationship with Tata Play for the last 36 months. We are pleased to offer you: No retention offer.
+11	TP00029	0.0597	Low	No retention offer	Risk probability of 0.06 is in Low risk band.	retention_offers_policy.txt	Hello! We value your relationship with Tata Play for the last 29 months. We are pleased to offer you: No retention offer.
+12	TP00595	0.0980	Low	No retention offer	Risk probability of 0.10 is in Low risk band.	retention_offers_policy.txt	Hello! We value your relationship with Tata Play for the last 20 months. We are pleased to offer you: No retention offer.
+13	TP00090	0.7101	High	15% loyalty discount on the next three recharges	High risk subscriber with loyal tenure of 39 months.	retention_offers_policy.txt	Hello! We value your relationship with Tata Play for the last 39 months. We are pleased to offer you: 15% loyalty discount on the next three recharges.
+14	TP01912	0.6353	High	15% loyalty discount on the next three recharges	High risk subscriber with loyal tenure of 15 months.	retention_offers_policy.txt	Hello! We value your relationship with Tata Play for the last 15 months. We are pleased to offer you: 15% loyalty discount on the next three recharges.

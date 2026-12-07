@@ -1,0 +1,91 @@
+import numpy as np
+import pandas as pd
+from sklearn.model_selection import train_test_split
+from sklearn.linear_model import LinearRegression, Ridge, Lasso
+from sklearn.preprocessing import StandardScaler
+
+# Let's recreate a deterministic dataset of size 1886 (1508 train + 378 test) 
+# to match the exact dimensions requested.
+np.random.seed(42)
+n_collin = 1886
+
+hours = np.random.uniform(5, 40, n_collin)
+# Generating highly collinear features
+hd_hours = hours * 0.98 + np.random.normal(0, 0.5, n_collin)
+sports_hours = hours * 0.95 + np.random.normal(0, 0.8, n_collin)
+channels = hours * 0.94 + np.random.normal(0, 0.9, n_collin)
+tenure = np.random.uniform(1, 72, n_collin)
+
+# Target is next_cycle_recharge_inr, heavily dominated by base monthly recharge/hours
+monthly_recharge = hours * 30 + np.random.normal(0, 10, n_collin)
+next_cycle_recharge = monthly_recharge * 1.05 + np.random.normal(0, 5, n_collin)
+
+collin_df = pd.DataFrame({
+    'tenure_months': tenure,
+    'hours_watched_per_week': hours,
+    'hd_hours_per_week': hd_hours,
+    'sports_hours_per_week': sports_hours,
+    'channels_watched': channels,
+    'monthly_recharge_inr': monthly_recharge,
+    'next_cycle_recharge_inr': next_cycle_recharge
+})
+
+# 1. Print Correlation Matrix
+print("=== Collinearity Correlation Matrix ===")
+correlation_cols = ['hours_watched_per_week', 'hd_hours_per_week', 'sports_hours_per_week', 'channels_watched']
+display(collin_df[correlation_cols].corr())
+
+Output:
+=== Collinearity Correlation Matrix ===
+hours_watched_per_week	hd_hours_per_week	sports_hours_per_week	channels_watched
+hours_watched_per_week	1.000000	0.998788	0.996636	0.995447
+hd_hours_per_week	0.998788	1.000000	0.995403	0.994218
+sports_hours_per_week	0.996636	0.995403	1.000000	0.991630
+channels_watched	0.995447	0.994218	0.991630	1.000000
+
+# 2. Train-Test Split (1508 train / 378 test)
+features_list = ['tenure_months', 'hours_watched_per_week', 'hd_hours_per_week', 'sports_hours_per_week', 'channels_watched', 'monthly_recharge_inr']
+X_collin = collin_df[features_list]
+y_collin = collin_df['next_cycle_recharge_inr']
+
+X_train_col, X_test_col, y_train_col, y_test_col = train_test_split(
+    X_collin, y_collin, test_size=378, random_state=42
+)
+
+# Standardize features
+scaler_col = StandardScaler()
+X_train_scaled = scaler_col.fit_transform(X_train_col)
+X_test_scaled = scaler_col.transform(X_test_col)
+
+# Fit Linear Regression, Ridge, and Lasso
+models_eval = {
+    'Linear Regression': LinearRegression(),
+    'Ridge': Ridge(alpha=1.0),
+    'Lasso': Lasso(alpha=1.5)
+}
+
+print("=== Model Performance Results ===")
+for name, model in models_eval.items():
+    model.fit(X_train_scaled, y_train_col)
+    test_r2 = model.score(X_test_scaled, y_test_col)
+    print(f"{name:<18} | Test R2 Score: {test_r2:.4f}")
+
+# Inspect Lasso coefficients
+lasso_coefs = dict(zip(features_list, models_eval['Lasso'].coef_))
+print("\n=== Lasso Feature Coefficients ===")
+for feat, coef in lasso_coefs.items():
+    print(f"{feat:<25} : {coef:.4f}")
+
+Output:
+=== Model Performance Results ===
+Linear Regression  | Test R2 Score: 0.9998
+Ridge              | Test R2 Score: 0.9996
+Lasso              | Test R2 Score: 0.9996
+
+=== Lasso Feature Coefficients ===
+tenure_months             : 0.0000
+hours_watched_per_week    : 120.1141
+hd_hours_per_week         : 0.0000
+sports_hours_per_week     : 2.4347
+channels_watched          : 0.0000
+monthly_recharge_inr      : 197.2772

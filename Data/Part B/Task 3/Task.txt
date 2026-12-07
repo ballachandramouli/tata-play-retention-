@@ -1,0 +1,43 @@
+from sklearn.preprocessing import StandardScaler
+
+# Re-define our clean features to align with the prompt requirements
+clean_features = [col for col in raw_features if col not in leakage_cols]
+clean_numerical_cols = [col for col in numerical_cols if col not in leakage_cols]
+clean_categorical_cols = [col for col in categorical_cols if col not in leakage_cols]
+
+# Define the numeric transformer with scaling as requested
+numeric_transformer = Pipeline(steps=[
+    ('imputer', SimpleImputer(strategy='median')),
+    ('scaler', StandardScaler())
+])
+
+# Define the categorical transformer
+categorical_transformer = Pipeline(steps=[
+    ('imputer', SimpleImputer(strategy='most_frequent')),
+    ('onehot', OneHotEncoder(handle_unknown='ignore'))
+])
+
+# Single ColumnTransformer combining both
+preprocessor = ColumnTransformer(
+    transformers=[
+        ('num', numeric_transformer, clean_numerical_cols),
+        ('cat', categorical_transformer, clean_categorical_cols)
+    ]
+)
+
+# Fit on training data only
+X_train_clean = train[clean_features]
+X_test_clean = test[clean_features]
+
+preprocessor.fit(X_train_clean)
+X_train_preprocessed = preprocessor.transform(X_train_clean)
+
+print(f"Preprocessed training shape: {X_train_preprocessed.shape}")
+# Compute and display median age to verify
+median_age = train['age'].median()
+print(f"Median age: {median_age}")
+
+Output:
+
+Preprocessed training shape: (1440, 32)
+Median age: 38.0

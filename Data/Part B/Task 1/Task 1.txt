@@ -1,0 +1,8 @@
+Problem Framing: Customer Churn Prediction
+Dimension	                Description
+Decision Driven	            Whether to offer a proactive retention incentive to a subscriber.
+Who Acts & What They Do	    The customer support or retention team contacts the subscriber with a targeted retention discount or promotion.
+Exact Target Column	        churn or is_churned (binary indicator: 1 if the subscriber leaves, 0 if they stay).
+Target Type	                A category (Binary Classification: 1 / 0 or True / False).
+Cost of Wrong Prediction	False Negative (Missing a leaver): INR 1,200 (lost customer value).
+                            False Positive (Offer to a stayer): INR 300 (unnecessary retention cost).

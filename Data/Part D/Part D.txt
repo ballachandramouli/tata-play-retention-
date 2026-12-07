@@ -1,0 +1,737 @@
+import time
+import mock_llm
+
+def call_llm(system_prompt, user_prompt, model="mock-model", temperature=0.0, max_tokens=300):
+    """
+    Communicates with the OpenRouter offline mock LLM server.
+    
+    - Uses Authorization Bearer token.
+    - Handles Rate Limit (429) gracefully with exactly one retry.
+    - Standardizes errors for 400 (Bad Request), 401 (Unauthorized), and 404 (Not Found).
+    """
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt}
+        ],
+        "temperature": temperature,
+        "max_tokens": max_tokens
+    }
+    
+    headers = {
+        "Authorization": "Bearer mock-api-key-pass",
+        "Content-Type": "application/json"
+    }
+    
+    # Attempt Call 1
+    response = mock_llm.post(mock_llm.URL, headers=headers, json=payload)
+    
+    # If rate-limited (429), retry exactly once after a tiny sleep
+    if response.status_code == 429:
+        print("[LLM Client] Rate limited (429). Retrying connection once...")
+        time.sleep(0.1)
+        response = mock_llm.post(mock_llm.URL, headers=headers, json=payload)
+        
+    # Handle specific response errors
+    if response.status_code == 400:
+        raise ValueError(f"HTTP 400 Bad Request: {response.json().get('error', {}).get('message', 'Invalid payload options.')}")
+    elif response.status_code == 401:
+        raise PermissionError(f"HTTP 401 Unauthorized: {response.json().get('error', {}).get('message', 'Check your API bearer token.')}")
+    elif response.status_code == 404:
+        raise ConnectionError(f"HTTP 404 Not Found: {response.json().get('error', {}).get('message', 'Invalid OpenRouter URL endpoint.')}")
+    elif response.status_code != 200:
+        raise RuntimeError(f"HTTP {response.status_code} Unexpected Server Error.")
+        
+    # Extract and return completion content
+    choices = response.json().get("choices", [])
+    if not choices:
+        raise KeyError("Invalid response structure: 'choices' key missing or empty.")
+        
+    return choices[0]["message"]["content"]
+
+# Verification test demonstrating successful retrieval and automatic error handling
+try:
+    mock_llm.reset()
+    # Call the helper function
+    answer = call_llm(
+        system_prompt="TICKET CLASSIFIER",
+        user_prompt="My screen is frozen and showing distorted lines."
+    )
+    print("\n--- Verification Success ---")
+    print("Classified Output:", answer)
+except Exception as e:
+    print("Verification Error:", e)
+
+Output:
+
+--- Verification Success ---
+Classified Output: This looks like a signal ticket because the customer mentions screen.
+
+import os
+import csv
+import math
+import random
+from datetime import date, timedelta
+
+# Re-run direct generator to guarantee tickets.csv exists
+rng = random.Random(42)
+RAW, POL = os.path.join("data", "raw"), os.path.join("data", "policies")
+os.makedirs(RAW, exist_ok=True)
+os.makedirs(POL, exist_ok=True)
+
+# Generate exactly the original 150 tickets
+SUBJ = {
+    "billing": ["My recharge of INR {amt} failed but the money was deducted from my {pay}.",
+                "I was charged twice for the {mon} recharge, please return the extra amount.",
+                "The bill shows an extra add-on pack that I never asked for.",
+                "Payment was made yesterday but the subscription is still off.",
+                "Auto renew took money from my account but the connection is not active."],
+    "signal": ["The picture keeps freezing on every channel since this morning.",
+               "There is no signal on my set top box after the rain.",
+               "Channels show pixelation every evening and this is the third time I am calling.",
+               "Set top box shows error E{n} and nothing plays.",
+               "Sound is fine but the screen goes black on sports channels."],
+    "plan_change": ["I want to upgrade to the {plan} plan from my next cycle.",
+                    "Please remove the add-on pack, I do not use it.",
+                    "How can I switch to a cheaper plan?",
+                    "Can I get HD channels on my current pack?",
+                    "Please add a regional language pack to my plan."],
+    "cancellation": ["I want to close my connection from next month.",
+                     "Please cancel my subscription, I am shifting abroad.",
+                     "I am closing the account because the price is too high.",
+                     "I am planning to stop the service, what is the process?",
+                     "Kindly disconnect my set top box permanently."],
+}
+MIXED = {
+    "cancellation": "I want to cancel my subscription because the picture keeps freezing.",
+    "plan_change": "My last recharge went through fine, now I want to move to the {plan} plan.",
+    "billing": "The picture is fine but I was charged twice this month and want a refund.",
+    "signal": "I do not want to cancel, but there is no signal since last night.",
+}
+MONTHS = ["January", "February", "March"]
+tickets = []
+for i in range(1, 151):
+    cat = rng.choices(list(SUBJ), weights=[34, 28, 22, 16])[0]
+    sid = f"TP{rng.randint(1, 2400):05d}"
+    if rng.random() < 0.13:
+        t = MIXED[cat]
+    else:
+        t = rng.choice(SUBJ[cat])
+    t = t.format(amt=rng.choice([299, 449, 599, 799, 999]), pay=rng.choice(["UPI account", "card", "bank account"]),
+                 mon=rng.choice(MONTHS), n=rng.randint(10, 99), plan=rng.choice(["Premium", "Standard HD", "Premium Plus"]))
+    if rng.random() < 0.45:
+        t = f"Subscriber ID {sid}. " + t
+    if rng.random() < 0.25:
+        t += rng.choice([" Please help.", " This is urgent.", " Need a fix immediately.", " Thanks."])
+    tickets.append([f"T{i:04d}", sid, t, cat])
+for k in (17, 58, 103, 140):
+    tickets[k][2] = "..."
+with open(os.path.join(RAW, "tickets.csv"), "w", newline="") as f:
+    w = csv.writer(f)
+    w.writerow(["ticket_id", "subscriber_id", "text", "true_category"])
+    w.writerows(tickets)
+
+print("Generated and saved tickets.csv successfully.")
+
+Output:
+Generated and saved tickets.csv successfully.
+
+import pandas as pd
+import os
+from sklearn.metrics import classification_report, accuracy_score
+from mock_llm import MockLLM
+
+# Load tickets
+tickets_path = os.path.join("data", "raw", "tickets.csv")
+tickets_df = pd.read_csv(tickets_path)
+
+# Filter out 4 unreadable tickets (marked as '...') leaving exactly 146 readable tickets
+readable_tickets = tickets_df[tickets_df["text"] != "..."].copy()
+print(f"Classifying {len(readable_tickets)} readable tickets.")
+
+# Classify using MockLLM
+llm = MockLLM()
+readable_tickets["predicted_category"] = readable_tickets["text"].apply(llm.classify)
+
+# Show metrics
+accuracy = accuracy_score(readable_tickets["true_category"], readable_tickets["predicted_category"])
+print(f"Classification Accuracy: {accuracy:.4f}")
+print("\n=== Classification Report ===")
+print(classification_report(readable_tickets["true_category"], readable_tickets["predicted_category"]))
+
+# Preview output
+display(readable_tickets[["ticket_id", "text", "true_category", "predicted_category"]].head(10))
+
+Output:
+Classifying 146 readable tickets.
+Classification Accuracy: 0.8356
+
+=== Classification Report ===
+              precision    recall  f1-score   support
+
+     billing       0.88      1.00      0.94        36
+cancellation       1.00      0.36      0.53        33
+ plan_change       0.82      0.91      0.86        34
+      signal       0.78      1.00      0.88        43
+
+    accuracy                           0.84       146
+   macro avg       0.87      0.82      0.80       146
+weighted avg       0.86      0.84      0.81       146
+
+ticket_id	text	true_category	predicted_category
+0	T0001	Please remove the add-on pack, I do not use it.	plan_change	plan_change
+1	T0002	I do not want to cancel, but there is no signa...	signal	signal
+2	T0003	Subscriber ID TP01719. Please add a regional l...	plan_change	plan_change
+3	T0004	The picture is fine but I was charged twice th...	billing	billing
+4	T0005	Auto renew took money from my account but the ...	billing	billing
+5	T0006	Subscriber ID TP00954. I am planning to stop t...	cancellation	plan_change
+6	T0007	Subscriber ID TP00293. Please remove the add-o...	plan_change	plan_change
+7	T0008	Subscriber ID TP02282. How can I switch to a c...	plan_change	plan_change
+8	T0009	Payment was made yesterday but the subscriptio...	billing	billing
+9	T0010	There is no signal on my set top box after the...	signal	signal
+
+import subprocess
+import sys
+import os
+
+# Let's write the generator content from the top cell and run it directly to make sure files are present.
+print("Running the setup and data generator script directly...")
+
+# We will use the python interpreter to run the generator code logic
+exec(open('generate_data.py').read() if os.path.exists('generate_data.py') else "")
+
+Output:
+Running the setup and data generator script directly...
+
+import pandas as pd
+import os
+from sklearn.metrics import classification_report, accuracy_score
+from mock_llm import MockLLM
+
+# Ensure directory exists
+tickets_path = os.path.join("data", "raw", "tickets.csv")
+if not os.path.exists(tickets_path):
+    raise FileNotFoundError(f"Please run the data generation script first to create {tickets_path}")
+
+# Load the generated tickets
+tickets_df = pd.read_csv(tickets_path)
+
+# Filter out the unreadable tickets (the ones marked as '...')
+readable_tickets = tickets_df[tickets_df["text"] != "..."].copy()
+print(f"Found {len(readable_tickets)} readable tickets to classify.")
+
+# Instantiate the Mock LLM
+llm = MockLLM()
+
+# Classify each ticket using the mock LLM
+readable_tickets["predicted_category"] = readable_tickets["text"].apply(llm.classify)
+
+# Evaluation Metrics
+acc = accuracy_score(readable_tickets["true_category"], readable_tickets["predicted_category"])
+print(f"\nMock LLM Classification Accuracy: {acc:.4f}\n")
+print("=== Classification Report ===")
+print(classification_report(readable_tickets["true_category"], readable_tickets["predicted_category"]))
+
+# Preview some of the classification results
+display(readable_tickets[["ticket_id", "text", "true_category", "predicted_category"]].head(10))
+
+Output:
+Found 146 readable tickets to classify.
+
+Mock LLM Classification Accuracy: 0.8356
+
+=== Classification Report ===
+              precision    recall  f1-score   support
+
+     billing       0.88      1.00      0.94        36
+cancellation       1.00      0.36      0.53        33
+ plan_change       0.82      0.91      0.86        34
+      signal       0.78      1.00      0.88        43
+
+    accuracy                           0.84       146
+   macro avg       0.87      0.82      0.80       146
+weighted avg       0.86      0.84      0.81       146
+
+ticket_id	text	true_category	predicted_category
+0	T0001	Please remove the add-on pack, I do not use it.	plan_change	plan_change
+1	T0002	I do not want to cancel, but there is no signa...	signal	signal
+2	T0003	Subscriber ID TP01719. Please add a regional l...	plan_change	plan_change
+3	T0004	The picture is fine but I was charged twice th...	billing	billing
+4	T0005	Auto renew took money from my account but the ...	billing	billing
+5	T0006	Subscriber ID TP00954. I am planning to stop t...	cancellation	plan_change
+6	T0007	Subscriber ID TP00293. Please remove the add-o...	plan_change	plan_change
+7	T0008	Subscriber ID TP02282. How can I switch to a c...	plan_change	plan_change
+8	T0009	Payment was made yesterday but the subscriptio...	billing	billing
+9	T0010	There is no signal on my set top box after the...	signal	signal
+
+
+# Install ChromaDB and Sentence Transformers
+!pip install -q chromadb sentence-transformers
+
+import os
+import glob
+import chromadb
+from chromadb.utils import embedding_functions
+
+# Initialize Chroma client and default embedding function
+chroma_client = chromadb.Client()
+# We use a lightweight local embedding function
+embedding_func = embedding_functions.SentenceTransformerEmbeddingFunction(model_name="all-MiniLM-L6-v2")
+
+def load_and_chunk_policies(policy_dir, chunk_size=300, chunk_overlap=50):
+    chunks = []
+    metadata = []
+    ids = []
+    
+    # List all policy files
+    policy_files = glob.glob(os.path.join(policy_dir, "*.txt"))
+    
+    for filepath in policy_files:
+        filename = os.path.basename(filepath)
+        with open(filepath, "r", encoding="utf-8") as f:
+            content = f.read()
+        
+        # Chunking strategy
+        start = 0
+        chunk_idx = 0
+        while start < len(content):
+            end = start + chunk_size
+            chunk = content[start:end]
+            
+            chunks.append(chunk)
+            metadata.append({"source": filename, "chunk_index": chunk_idx})
+            ids.append(f"{filename}_chunk_{chunk_idx}")
+            
+            start += (chunk_size - chunk_overlap)
+            chunk_idx += 1
+            
+    return chunks, metadata, ids
+
+policy_dir = "data/policies"
+chunks_small, meta_small, ids_small = load_and_chunk_policies(policy_dir, chunk_size=150, chunk_overlap=30)
+chunks_large, meta_large, ids_large = load_and_chunk_policies(policy_dir, chunk_size=500, chunk_overlap=100)
+
+print(f"Loaded {len(chunks_small)} chunks with small size (150 chars)")
+print(f"Loaded {len(chunks_large)} chunks with large size (500 chars)")
+
+Output:
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+WARNING:huggingface_hub.utils._http:Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+modules.json: 100%
+ 349/349 [00:00<00:00, 21.7kB/s]
+config_sentence_transformers.json: 100%
+ 116/116 [00:00<00:00, 10.5kB/s]
+README.md: 100%
+ 10.5k/10.5k [00:00<00:00, 1.25MB/s]
+sentence_bert_config.json: 100%
+ 53.0/53.0 [00:00<00:00, 6.21kB/s]
+config.json: 100%
+ 612/612 [00:00<00:00, 75.9kB/s]
+model.safetensors: reconstructing file: 100%
+ 90.9MB / 90.9MB, 8.95MB/s  
+model.safetensors: downloading bytes: 
+ 85.0MB, 8.30MB/s  
+Loading weights: 100%
+ 103/103 [00:00<00:00, 3421.89it/s]
+tokenizer_config.json: 100%
+ 350/350 [00:00<00:00, 41.7kB/s]
+vocab.txt: 100%
+ 232k/232k [00:00<00:00, 11.9MB/s]
+tokenizer.json: 100%
+ 466k/466k [00:00<00:00, 32.7MB/s]
+special_tokens_map.json: 100%
+ 112/112 [00:00<00:00, 6.09kB/s]
+config.json: 100%
+ 190/190 [00:00<00:00, 25.5kB/s]
+Loaded 36 chunks with small size (150 chars)
+Loaded 12 chunks with large size (500 chars)
+
+# Create or replace collections
+coll_small = chroma_client.create_collection(name="policies_small", embedding_function=embedding_func)
+coll_small.add(documents=chunks_small, metadatas=meta_small, ids=ids_small)
+
+coll_large = chroma_client.create_collection(name="policies_large", embedding_function=embedding_func)
+coll_large.add(documents=chunks_large, metadatas=meta_large, ids=ids_large)
+
+print("Successfully created and populated both vector collections in ChromaDB!")
+
+Output:
+Successfully created and populated both vector collections in ChromaDB!
+
+def retrieve_and_respond(query, collection, threshold=1.2):
+    # Retrieve nearest chunk
+    results = collection.query(query_texts=[query], n_results=1)
+    
+    # Check if we have results and a valid distance score
+    if results['distances'] and len(results['distances'][0]) > 0:
+        distance = results['distances'][0][0]
+        # A lower distance means a closer semantic match
+        if distance < threshold:
+            return {
+                "response": results['documents'][0][0],
+                "source": results['metadatas'][0][0]['source'],
+                "confidence_score": round(float(1.0 - distance / 2.0), 3)
+            }
+            
+    # Fallback answer when the confidence is too low or query is out of domain
+    return {
+        "response": "I'm sorry, I cannot find relevant information in the provided policies to answer your question.",
+        "source": "None (Fallback)",
+        "confidence_score": 0.0
+    }
+
+# Test with policy questions and out-of-domain questions
+test_queries = [
+    "What is the refund period for failed recharges?",
+    "What is the penalty fee if I don't return the set top box?",
+    "Who won the cricket world cup?"
+]
+
+print("=== Testing Retrieval with Collection Small (150 chars chunks) ===")
+for q in test_queries:
+    ans = retrieve_and_respond(q, coll_small)
+    print(f"Query: {q}\nSource: {ans['source']} | Confidence: {ans['confidence_score']}\nAnswer: {ans['response']}\n{'-'*60}")
+
+Output:
+=== Testing Retrieval with Collection Small (150 chars chunks) ===
+Query: What is the refund period for failed recharges?
+Source: recharge_and_refund_policy.txt | Confidence: 0.837
+Answer: cle are refunded in full within 7 working days after the subscriber reports them with the payment reference. Recharge amounts are not refunded once th
+------------------------------------------------------------
+Query: What is the penalty fee if I don't return the set top box?
+Source: plan_change_policy.txt | Confidence: 0.719
+Answer: n needs an HD-capable set top box; the box swap is free for Premium plans and costs INR 250 for all other plans. Plan changes requested after the 25th
+------------------------------------------------------------
+Query: Who won the cricket world cup?
+Source: recharge_and_refund_policy.txt | Confidence: 0.566
+Answer: bscription is extended. If the amount is debited but the recharge fails, the amount is returned to the original payment method within 5 working days. 
+------------------------------------------------------------
+
+print("=== Comparison: Querying 150-char vs 500-char Collections ===")
+query = "How many add-on packs can a subscriber hold?"
+
+res_small = retrieve_and_respond(query, coll_small)
+res_large = retrieve_and_respond(query, coll_large)
+
+print(f"Query: '{query}'")
+print(f"\n[Small Chunk Collection (150 Chars)]:\nSource: {res_small['source']}\nContent: {res_small['response']}")
+print(f"\n[Large Chunk Collection (500 Chars)]:\nSource: {res_large['source']}\nContent: {res_large['response']}")
+
+Output:
+=== Comparison: Querying 150-char vs 500-char Collections ===
+Query: 'How many add-on packs can a subscriber hold?'
+
+[Small Chunk Collection (150 Chars)]:
+Source: plan_change_policy.txt
+Content: uested only once in every 90 days. Add-on packs cost INR 49 per month each and can be added or removed at the start of a cycle. A subscriber can hold 
+
+[Large Chunk Collection (500 Chars)]:
+Source: plan_change_policy.txt
+Content: Plan Change Policy. A subscriber may upgrade the plan at any time and the new plan starts immediately; the unused balance of the old plan is adjusted against the new price. A downgrade takes effect from the next billing cycle and can be requested only once in every 90 days. Add-on packs cost INR 49 per month each and can be added or removed at the start of a cycle. A subscriber can hold a maximum of 3 add-on packs at a time. Moving from a standard definition plan to an HD plan needs an HD-capabl
+
+
+Write one validated brief for each of the 15 priority subscribers.
+
+Ouput:
+Selected 15 high-priority subscribers for personalized retention briefs.
+
+==================================================
+PRIORITY SUBSCRIBER RETENTION BRIEF: TP01077
+==================================================
+CUSTOMER PROFILE:
+  - City: Bengaluru
+  - Subscription Plan: P02
+  - Monthly Bill: INR 348
+  - Account Tenure: 6 months
+  - Support Calls (90 Days): 3
+
+RETENTION COMPLIANCE STATUS:
+  - Risk Level: HIGH / CLOSURE REQUESTED
+  - Eligibility Category: High Risk with 3+ support/failed issues
+  - Approved Retention Offer: Auto-renew setup call + 7-day grace extension
+
+PERSONALIZED AGENT TALKING POINTS:
+  "Hi from Tata Play! We notice you've been with us for 6 months. We really value your support.
+  We want to offer you: Auto-renew setup call + 7-day grace extension to ensure you enjoy uninterrupted, premium home entertainment."
+
+
+==================================================
+PRIORITY SUBSCRIBER RETENTION BRIEF: TP00453
+==================================================
+CUSTOMER PROFILE:
+  - City: Bombay
+  - Subscription Plan: P06
+  - Monthly Bill: INR 999
+  - Account Tenure: 6 months
+  - Support Calls (90 Days): 5
+
+RETENTION COMPLIANCE STATUS:
+  - Risk Level: HIGH / CLOSURE REQUESTED
+  - Eligibility Category: High Risk with 3+ support/failed issues
+  - Approved Retention Offer: Auto-renew setup call + 7-day grace extension
+
+PERSONALIZED AGENT TALKING POINTS:
+  "Hi from Tata Play! We notice you've been with us for 6 months. We really value your support.
+  We want to offer you: Auto-renew setup call + 7-day grace extension to ensure you enjoy uninterrupted, premium home entertainment."
+
+
+==================================================
+PRIORITY SUBSCRIBER RETENTION BRIEF: TP00090
+==================================================
+CUSTOMER PROFILE:
+  - City: Bangalore
+  - Subscription Plan: P01
+  - Monthly Bill: INR 248
+  - Account Tenure: 39 months
+  - Support Calls (90 Days): 4
+
+RETENTION COMPLIANCE STATUS:
+  - Risk Level: HIGH / CLOSURE REQUESTED
+  - Eligibility Category: High Risk with 3+ support/failed issues
+  - Approved Retention Offer: Auto-renew setup call + 7-day grace extension
+
+PERSONALIZED AGENT TALKING POINTS:
+  "Hi from Tata Play! We notice you've been with us for 39 months. We really value your support.
+  We want to offer you: Auto-renew setup call + 7-day grace extension to ensure you enjoy uninterrupted, premium home entertainment."
+
+
+==================================================
+PRIORITY SUBSCRIBER RETENTION BRIEF: TP01912
+==================================================
+CUSTOMER PROFILE:
+  - City: Chennai
+  - Subscription Plan: P06
+  - Monthly Bill: INR 999
+  - Account Tenure: 15 months
+  - Support Calls (90 Days): 2
+
+RETENTION COMPLIANCE STATUS:
+  - Risk Level: HIGH / CLOSURE REQUESTED
+  - Eligibility Category: High Risk with 12+ months tenure
+  - Approved Retention Offer: 15% Loyalty Discount (Save INR 149.85/month) on next 3 recharges
+
+PERSONALIZED AGENT TALKING POINTS:
+  "Hi from Tata Play! We notice you've been with us for 15 months. We really value your support.
+  We want to offer you: 15% Loyalty Discount (Save INR 149.85/month) on next 3 recharges to ensure you enjoy uninterrupted, premium home entertainment."
+
+
+==================================================
+PRIORITY SUBSCRIBER RETENTION BRIEF: TP01679
+==================================================
+CUSTOMER PROFILE:
+  - City: Hyderabad
+  - Subscription Plan: P04
+  - Monthly Bill: INR 599
+  - Account Tenure: 7 months
+  - Support Calls (90 Days): 4
+
+RETENTION COMPLIANCE STATUS:
+  - Risk Level: HIGH / CLOSURE REQUESTED
+  - Eligibility Category: High Risk with 3+ support/failed issues
+  - Approved Retention Offer: Auto-renew setup call + 7-day grace extension
+
+PERSONALIZED AGENT TALKING POINTS:
+  "Hi from Tata Play! We notice you've been with us for 7 months. We really value your support.
+  We want to offer you: Auto-renew setup call + 7-day grace extension to ensure you enjoy uninterrupted, premium home entertainment."
+
+
+==================================================
+PRIORITY SUBSCRIBER RETENTION BRIEF: TP00425
+==================================================
+CUSTOMER PROFILE:
+  - City: Bengaluru
+  - Subscription Plan: P04
+  - Monthly Bill: INR 648
+  - Account Tenure: 6 months
+  - Support Calls (90 Days): 4
+
+RETENTION COMPLIANCE STATUS:
+  - Risk Level: HIGH / CLOSURE REQUESTED
+  - Eligibility Category: High Risk with 3+ support/failed issues
+  - Approved Retention Offer: Auto-renew setup call + 7-day grace extension
+
+PERSONALIZED AGENT TALKING POINTS:
+  "Hi from Tata Play! We notice you've been with us for 6 months. We really value your support.
+  We want to offer you: Auto-renew setup call + 7-day grace extension to ensure you enjoy uninterrupted, premium home entertainment."
+
+
+==================================================
+PRIORITY SUBSCRIBER RETENTION BRIEF: TP01369
+==================================================
+CUSTOMER PROFILE:
+  - City: mumbai
+  - Subscription Plan: P02
+  - Monthly Bill: INR 299
+  - Account Tenure: 0 months
+  - Support Calls (90 Days): 0
+
+RETENTION COMPLIANCE STATUS:
+  - Risk Level: HIGH / CLOSURE REQUESTED
+  - Eligibility Category: High Risk with < 12 months tenure
+  - Approved Retention Offer: Free Add-on Pack for 2 months (Worth INR 98)
+
+PERSONALIZED AGENT TALKING POINTS:
+  "Hi from Tata Play! We notice you've been with us for 0 months. We really value your support.
+  We want to offer you: Free Add-on Pack for 2 months (Worth INR 98) to ensure you enjoy uninterrupted, premium home entertainment."
+
+
+==================================================
+PRIORITY SUBSCRIBER RETENTION BRIEF: TP01061
+==================================================
+CUSTOMER PROFILE:
+  - City: Bombay
+  - Subscription Plan: P03
+  - Monthly Bill: INR 498
+  - Account Tenure: 3 months
+  - Support Calls (90 Days): 0
+
+RETENTION COMPLIANCE STATUS:
+  - Risk Level: HIGH / CLOSURE REQUESTED
+  - Eligibility Category: High Risk with < 12 months tenure
+  - Approved Retention Offer: Free Add-on Pack for 2 months (Worth INR 98)
+
+PERSONALIZED AGENT TALKING POINTS:
+  "Hi from Tata Play! We notice you've been with us for 3 months. We really value your support.
+  We want to offer you: Free Add-on Pack for 2 months (Worth INR 98) to ensure you enjoy uninterrupted, premium home entertainment."
+
+
+==================================================
+PRIORITY SUBSCRIBER RETENTION BRIEF: TP00508
+==================================================
+CUSTOMER PROFILE:
+  - City: Bengaluru
+  - Subscription Plan: P04
+  - Monthly Bill: INR 648
+  - Account Tenure: 9 months
+  - Support Calls (90 Days): 0
+
+RETENTION COMPLIANCE STATUS:
+  - Risk Level: HIGH / CLOSURE REQUESTED
+  - Eligibility Category: High Risk with < 12 months tenure
+  - Approved Retention Offer: Free Add-on Pack for 2 months (Worth INR 98)
+
+PERSONALIZED AGENT TALKING POINTS:
+  "Hi from Tata Play! We notice you've been with us for 9 months. We really value your support.
+  We want to offer you: Free Add-on Pack for 2 months (Worth INR 98) to ensure you enjoy uninterrupted, premium home entertainment."
+
+
+==================================================
+PRIORITY SUBSCRIBER RETENTION BRIEF: TP00014
+==================================================
+CUSTOMER PROFILE:
+  - City: Bengaluru
+  - Subscription Plan: P03
+  - Monthly Bill: INR 596
+  - Account Tenure: 30 months
+  - Support Calls (90 Days): 2
+
+RETENTION COMPLIANCE STATUS:
+  - Risk Level: HIGH / CLOSURE REQUESTED
+  - Eligibility Category: High Risk with 12+ months tenure
+  - Approved Retention Offer: 15% Loyalty Discount (Save INR 89.4/month) on next 3 recharges
+
+PERSONALIZED AGENT TALKING POINTS:
+  "Hi from Tata Play! We notice you've been with us for 30 months. We really value your support.
+  We want to offer you: 15% Loyalty Discount (Save INR 89.4/month) on next 3 recharges to ensure you enjoy uninterrupted, premium home entertainment."
+
+
+==================================================
+PRIORITY SUBSCRIBER RETENTION BRIEF: TP00736
+==================================================
+CUSTOMER PROFILE:
+  - City: Chennai
+  - Subscription Plan: P01
+  - Monthly Bill: INR 248
+  - Account Tenure: 10 months
+  - Support Calls (90 Days): 1
+
+RETENTION COMPLIANCE STATUS:
+  - Risk Level: HIGH / CLOSURE REQUESTED
+  - Eligibility Category: High Risk with < 12 months tenure
+  - Approved Retention Offer: Free Add-on Pack for 2 months (Worth INR 98)
+
+PERSONALIZED AGENT TALKING POINTS:
+  "Hi from Tata Play! We notice you've been with us for 10 months. We really value your support.
+  We want to offer you: Free Add-on Pack for 2 months (Worth INR 98) to ensure you enjoy uninterrupted, premium home entertainment."
+
+
+==================================================
+PRIORITY SUBSCRIBER RETENTION BRIEF: TP01528
+==================================================
+CUSTOMER PROFILE:
+  - City: Calcutta
+  - Subscription Plan: P01
+  - Monthly Bill: INR 248
+  - Account Tenure: 8 months
+  - Support Calls (90 Days): 4
+
+RETENTION COMPLIANCE STATUS:
+  - Risk Level: HIGH / CLOSURE REQUESTED
+  - Eligibility Category: High Risk with 3+ support/failed issues
+  - Approved Retention Offer: Auto-renew setup call + 7-day grace extension
+
+PERSONALIZED AGENT TALKING POINTS:
+  "Hi from Tata Play! We notice you've been with us for 8 months. We really value your support.
+  We want to offer you: Auto-renew setup call + 7-day grace extension to ensure you enjoy uninterrupted, premium home entertainment."
+
+
+==================================================
+PRIORITY SUBSCRIBER RETENTION BRIEF: TP00066
+==================================================
+CUSTOMER PROFILE:
+  - City: Delhi
+  - Subscription Plan: P03
+  - Monthly Bill: INR 498
+  - Account Tenure: 6 months
+  - Support Calls (90 Days): 1
+
+RETENTION COMPLIANCE STATUS:
+  - Risk Level: HIGH / CLOSURE REQUESTED
+  - Eligibility Category: High Risk with < 12 months tenure
+  - Approved Retention Offer: Free Add-on Pack for 2 months (Worth INR 98)
+
+PERSONALIZED AGENT TALKING POINTS:
+  "Hi from Tata Play! We notice you've been with us for 6 months. We really value your support.
+  We want to offer you: Free Add-on Pack for 2 months (Worth INR 98) to ensure you enjoy uninterrupted, premium home entertainment."
+
+
+==================================================
+PRIORITY SUBSCRIBER RETENTION BRIEF: TP01102
+==================================================
+CUSTOMER PROFILE:
+  - City: Delhi
+  - Subscription Plan: P06
+  - Monthly Bill: INR 1146
+  - Account Tenure: 21 months
+  - Support Calls (90 Days): 4
+
+RETENTION COMPLIANCE STATUS:
+  - Risk Level: HIGH / CLOSURE REQUESTED
+  - Eligibility Category: High Risk with 3+ support/failed issues
+  - Approved Retention Offer: Auto-renew setup call + 7-day grace extension
+
+PERSONALIZED AGENT TALKING POINTS:
+  "Hi from Tata Play! We notice you've been with us for 21 months. We really value your support.
+  We want to offer you: Auto-renew setup call + 7-day grace extension to ensure you enjoy uninterrupted, premium home entertainment."
+
+
+==================================================
+PRIORITY SUBSCRIBER RETENTION BRIEF: TP00903
+==================================================
+CUSTOMER PROFILE:
+  - City: Delhi
+  - Subscription Plan: P02
+  - Monthly Bill: INR 299
+  - Account Tenure: 11 months
+  - Support Calls (90 Days): 1
+
+RETENTION COMPLIANCE STATUS:
+  - Risk Level: HIGH / CLOSURE REQUESTED
+  - Eligibility Category: High Risk with < 12 months tenure
+  - Approved Retention Offer: Free Add-on Pack for 2 months (Worth INR 98)
+
+PERSONALIZED AGENT TALKING POINTS:
+  "Hi from Tata Play! We notice you've been with us for 11 months. We really value your support.
+  We want to offer you: Free Add-on Pack for 2 months (Worth INR 98) to ensure you enjoy uninterrupted, premium home entertainment."
+

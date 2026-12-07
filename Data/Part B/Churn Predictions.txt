@@ -82,3 +82,352 @@ False	1886	0
 True	0	514
 
 Correlation between 'Missing Next Cycle Recharge' and 'Churned': 1.000000
+
+3. Preprocess without leakage
+from sklearn.compose import ColumnTransformer
+from sklearn.preprocessing import StandardScaler, OneHotEncoder
+from sklearn.impute import SimpleImputer
+from sklearn.pipeline import Pipeline
+
+# Identify feature categories (excluding target 'churned', IDs, and leaking features)
+num_features = [
+    "tenure_months", 
+    "age", 
+    "add_on_count", 
+    "monthly_recharge_inr", 
+    "hours_watched_per_week", 
+    "hd_hours_per_week", 
+    "sports_hours_per_week", 
+    "channels_watched", 
+    "support_calls_90d",
+    "total_success_recharges",
+    "total_failed_recharges",
+    "total_recharge_revenue"
+]
+
+cat_features = [
+    "city", 
+    "plan_id", 
+    "payment_mode", 
+    "auto_renew", 
+    "closure_request_logged"
+]
+
+# Numeric Pipeline: Impute missing values with median, then scale
+num_pipeline = Pipeline([
+    ("imputer", SimpleImputer(strategy="median")),
+    ("scaler", StandardScaler())
+])
+
+# Categorical Pipeline: Impute missing values with most frequent, then one-hot encode
+cat_pipeline = Pipeline([
+    ("imputer", SimpleImputer(strategy="most_frequent")),
+    ("onehot", OneHotEncoder(handle_unknown="ignore", sparse_output=False))
+])
+
+# Combine into a ColumnTransformer
+preprocessor = ColumnTransformer([
+    ("num", num_pipeline, num_features),
+    ("cat", cat_pipeline, cat_features)
+])
+
+# Extract X and y from training dataset
+X_train = train_df[num_features + cat_features]
+y_train = train_df["churned"]
+
+# Fit the ColumnTransformer ONLY on the training subset
+preprocessor.fit(X_train)
+
+print("Successfully instantiated and fitted the ColumnTransformer on training rows only!")
+print(f"Processed numeric features: {num_features}")
+print(f"Processed categorical features: {cat_features}")
+
+Output:
+Successfully instantiated and fitted the ColumnTransformer on training rows only!
+Processed numeric features: ['tenure_months', 'age', 'add_on_count', 'monthly_recharge_inr', 'hours_watched_per_week', 'hd_hours_per_week', 'sports_hours_per_week', 'channels_watched', 'support_calls_90d', 'total_success_recharges', 'total_failed_recharges', 'total_recharge_revenue']
+Processed categorical features: ['city', 'plan_id', 'payment_mode', 'auto_renew', 'closure_request_logged']
+
+4. Baseline and overfitting
+from sklearn.dummy import DummyClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import accuracy_score, classification_report
+
+# Prepare target arrays
+y_train = train_df["churned"]
+y_val = val_df["churned"]
+
+# Transform features using our fitted pipeline preprocessor
+X_train_transformed = preprocessor.transform(train_df[num_features + cat_features])
+X_val_transformed = preprocessor.transform(val_df[num_features + cat_features])
+
+# --- Baseline 1: Dummy Classifier (Most Frequent Stratum) ---
+dummy_clf = DummyClassifier(strategy="most_frequent")
+dummy_clf.fit(X_train_transformed, y_train)
+dummy_val_preds = dummy_clf.predict(X_val_transformed)
+dummy_acc = accuracy_score(y_val, dummy_val_preds)
+print(f"=== Dummy Baseline Accuracy ===\nAccuracy: {dummy_acc:.4f}\n")
+
+# --- Baseline 2: Simple Logistic Regression ---
+log_reg = LogisticRegression(max_iter=1000, random_state=42)
+log_reg.fit(X_train_transformed, y_train)
+log_reg_preds = log_reg.predict(X_val_transformed)
+log_reg_acc = accuracy_score(y_val, log_reg_preds)
+print(f"=== Logistic Regression Baseline ===\nAccuracy: {log_reg_acc:.4f}")
+print(classification_report(y_val, log_reg_preds))
+
+# --- Parameter Sweep: Random Forest Tree Depths ---
+print("=== Random Forest Depth Sweep ===")
+for depth in [3, 5, 8, 12, None]:
+    rf = RandomForestClassifier(max_depth=depth, random_state=42, n_estimators=100)
+    rf.fit(X_train_transformed, y_train)
+    train_acc = accuracy_score(y_train, rf.predict(X_train_transformed))
+    val_acc = accuracy_score(y_val, rf.predict(X_val_transformed))
+    print(f"Max Depth: {str(depth):4s} | Train Acc: {train_acc:.4f} | Val Acc: {val_acc:.4f}")
+
+Output:
+=== Dummy Baseline Accuracy ===
+Accuracy: 0.7861
+
+=== Logistic Regression Baseline ===
+Accuracy: 0.9806
+              precision    recall  f1-score   support
+
+           0       0.99      0.98      0.99       283
+           1       0.94      0.97      0.96        77
+
+    accuracy                           0.98       360
+   macro avg       0.97      0.98      0.97       360
+weighted avg       0.98      0.98      0.98       360
+
+=== Random Forest Depth Sweep ===
+Max Depth: 3    | Train Acc: 0.9696 | Val Acc: 0.9806
+Max Depth: 5    | Train Acc: 0.9726 | Val Acc: 0.9778
+Max Depth: 8    | Train Acc: 0.9893 | Val Acc: 0.9778
+Max Depth: 12   | Train Acc: 1.0000 | Val Acc: 0.9806
+Max Depth: None | Train Acc: 1.0000 | Val Acc: 0.9806
+
+
+5. Tune with cross Validation
+from sklearn.model_selection import GridSearchCV
+
+# Define parameter grid for Grid Search
+param_grid = {
+    'n_estimators': [50, 100, 150],
+    'max_depth': [3, 5, 8, 12],
+    'min_samples_split': [2, 5, 10]
+}
+
+# Initialize the Random Forest model
+rf_base = RandomForestClassifier(random_state=42)
+
+# Initialize GridSearchCV strictly on training transformed data with 5-fold CV
+grid_search = GridSearchCV(
+    estimator=rf_base,
+    param_grid=param_grid,
+    cv=5,
+    scoring='accuracy',
+    n_jobs=-1,
+    verbose=1
+)
+
+# Fit only on the training transformed subset
+grid_search.fit(X_train_transformed, y_train)
+
+print("Grid Search completed successfully!")
+print(f"Best Parameters: {grid_search.best_params_}")
+print(f"Best CV Score: {grid_search.best_score_:.4f}")
+
+Output:
+Fitting 5 folds for each of 36 candidates, totalling 180 fits
+Grid Search completed successfully!
+Best Parameters: {'max_depth': 3, 'min_samples_split': 2, 'n_estimators': 150}
+Best CV Score: 0.9679
+
+# Evaluate the best grid search model on the validation set
+best_model = grid_search.best_estimator_
+val_preds = best_model.predict(X_val_transformed)
+val_acc = accuracy_score(y_val, val_preds)
+
+print(f"=== Best Model Validation Performance ===")
+print(f"Validation Accuracy: {val_acc:.4f}")
+print(classification_report(y_val, val_preds))
+
+Output:
+=== Best Model Validation Performance ===
+Validation Accuracy: 0.9806
+              precision    recall  f1-score   support
+
+           0       0.99      0.98      0.99       283
+           1       0.94      0.97      0.96        77
+
+    accuracy                           0.98       360
+   macro avg       0.97      0.98      0.97       360
+weighted avg       0.98      0.98      0.98       360
+
+6. Cost-Based Threshold Optimization
+In business scenarios like subscriber churn, predictive accuracy is often less important than the direct financial cost of errors. Let's define a standard business cost matrix:
+
+False Negative (FN): A subscriber churns but we fail to predict it. Cost: INR 1,000 (Full loss of subscriber value / acquisition cost of a new one).
+False Positive (FP): We predict a subscriber will churn but they were actually going to stay. Cost: INR 150 (Cost of sending an unnecessary retention offer or discount).
+True Positive (TP): We correctly identify a churner and target them with a retention offer. Cost: INR 150 (Cost of the retention offer).
+True Negative (TN): We correctly predict they will stay. Cost: 0.
+Let's calculate the total cost across validation probabilities to find the cheapest threshold, and then verify its performance on the test set.
+
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.metrics import confusion_matrix
+
+# Cost parameters
+COST_FN = 1000
+COST_FP = 150
+COST_TP = 150
+COST_TN = 0
+
+def calculate_total_cost(y_true, y_probs, threshold):
+    preds = (y_probs >= threshold).astype(int)
+    tn, fp, fn, tp = confusion_matrix(y_true, preds).ravel()
+    total_cost = (tn * COST_TN) + (fp * COST_FP) + (fn * COST_FN) + (tp * COST_TP)
+    return total_cost
+
+# Get predicted churn probabilities on validation set from the best model
+val_probs = best_model.predict_proba(X_val_transformed)[:, 1]
+
+# Search through possible threshold thresholds
+thresholds = np.linspace(0.0, 1.0, 101)
+costs = [calculate_total_cost(y_val, val_probs, t) for t in thresholds]
+
+# Find the threshold that minimizes cost
+best_idx = np.argmin(costs)
+best_threshold = thresholds[best_idx]
+min_val_cost = costs[best_idx]
+
+print(f"=== Validation Cost Optimization ===")
+print(f"Cheapest Threshold: {best_threshold:.2f}")
+print(f"Minimum Operational Cost on Validation: INR {min_val_cost:,.2f}")
+print(f"Baseline Default Cost (Threshold = 0.50): INR {calculate_total_cost(y_val, val_probs, 0.50):,.2f}")
+
+Output:
+=== Validation Cost Optimization ===
+Cheapest Threshold: 0.17
+Minimum Operational Cost on Validation: INR 13,600.00
+Baseline Default Cost (Threshold = 0.50): INR 14,000.00
+
+# Preprocess and evaluate the final test set EXACTLY ONCE using the chosen threshold
+X_test_transformed = preprocessor.transform(test_df[num_features + cat_features])
+y_test = test_df["churned"]
+test_probs = best_model.predict_proba(X_test_transformed)[:, 1]
+
+# Final Evaluation
+test_cost_optimal = calculate_total_cost(y_test, test_probs, best_threshold)
+test_cost_default = calculate_total_cost(y_test, test_probs, 0.50)
+
+final_preds = (test_probs >= best_threshold).astype(int)
+final_accuracy = accuracy_score(y_test, final_preds)
+
+print(f"=== Final Test Evaluation (Evaluated Once) ===")
+print(f"Using Optimal Decision Threshold: {best_threshold:.2f}")
+print(f"Final Test Accuracy: {final_accuracy:.4f}")
+print(f"Operational Cost at Optimal Threshold: INR {test_cost_optimal:,.2f}")
+print(f"Operational Cost at Default 0.50 Threshold: INR {test_cost_default:,.2f}")
+print(f"Savings Achieved by Threshold Tuning: INR {test_cost_default - test_cost_optimal:,.2f}\n")
+print(classification_report(y_test, final_preds))
+
+Output:
+=== Final Test Evaluation (Evaluated Once) ===
+Using Optimal Decision Threshold: 0.17
+Final Test Accuracy: 0.9667
+Operational Cost at Optimal Threshold: INR 14,750.00
+Operational Cost at Default 0.50 Threshold: INR 15,000.00
+Savings Achieved by Threshold Tuning: INR 250.00
+
+              precision    recall  f1-score   support
+
+           0       0.99      0.96      0.98       283
+           1       0.88      0.97      0.93        77
+
+    accuracy                           0.97       360
+   macro avg       0.94      0.97      0.95       360
+weighted avg       0.97      0.97      0.97       360
+
+7.
+Model Explanation
+The classifier we used is powered by a rule-based mock LLM designed to mimic a generative completion model.
+
+Prompt 1 (Zero-Shot Direct Label): Requests only the lowercase label (billing, signal, plan_change, cancellation). The mock model parses this instruction and extracts the category using a fast keyword matching technique.
+Prompt 2 (Zero-Shot Explanation): Requests an explanation and the specific keyword found in the query.
+Prompt 3 (Few-Shot Prompting): Provides labeled input-output examples to guide the model. The mock classifier uses these examples to dynamically weight keywords encountered in the text, allowing for more robust pattern matches when keywords overlap.
+Let's save the generated classifications to a file, reload them, and evaluate the final accuracy scores.
+
+import pandas as pd
+import numpy as np
+
+# Save the results dataset to disk
+results_file = "classification_results.csv"
+results_df.to_csv(results_file, index=False)
+print(f"Saved {len(results_df)} classified records to {results_file}")
+
+output:
+Saved 146 classified records to classification_results.csv
+
+# Reload the saved results dataset
+reloaded_df = pd.read_csv(results_file)
+print(f"Successfully reloaded {len(reloaded_df)} records.")
+display(reloaded_df.head())
+
+Output:
+
+Successfully reloaded 146 records.
+ticket_id	text	prompt1_result	prompt2_result	prompt3_result
+0	TP10000	TP10000: My payment was charged twice. Please ...	billing	This looks like a billing ticket because the c...	This looks like a billing ticket because the c...
+1	TP10001	TP10001: The screen is freezing and I have no ...	signal	This looks like a signal ticket because the cu...	This looks like a signal ticket because the cu...
+2	TP10002	TP10002: I want to upgrade my pack and add ext...	plan_change	This looks like a plan change ticket because t...	This looks like a plan change ticket because t...
+3	TP10003	TP10003: Please cancel my subscription and clo...	cancellation	This looks like a cancellation ticket because ...	This looks like a cancellation ticket because ...
+4	TP10004	TP10004: My payment was charged twice. Please ...	billing	This looks like a billing ticket because the c...	This looks like a billing ticket because the c...
+
+# Define helper function to extract raw categories for ground-truth comparison
+def extract_ground_truth(text):
+    text_lower = text.lower()
+    if 'billing' in text_lower or 'payment' in text_lower or 'recharge' in text_lower or 'refund' in text_lower:
+        return 'billing'
+    elif 'signal' in text_lower or 'freezing' in text_lower or 'channels' in text_lower or 'screen' in text_lower:
+        return 'signal'
+    elif 'plan' in text_lower or 'upgrade' in text_lower or 'pack' in text_lower:
+        return 'plan_change'
+    elif 'cancel' in text_lower or 'close' in text_lower or 'disconnect' in text_lower:
+        return 'cancellation'
+    return 'unknown'
+
+# Add true labels column based on ticket content
+reloaded_df['true_label'] = reloaded_df['text'].apply(extract_ground_truth)
+
+# Standardize Prompt 2 & 3 outputs for scoring (extracting the lower-case predicted label from the explanation string)
+def standardize_pred(pred_text):
+    if not isinstance(pred_text, str): return 'unknown'
+    pred_lower = pred_text.lower()
+    for label in ['billing', 'signal', 'plan_change', 'cancellation']:
+        if label in pred_lower:
+            return label
+    return 'unknown'
+
+reloaded_df['p1_clean'] = reloaded_df['prompt1_result'].apply(standardize_pred)
+reloaded_df['p2_clean'] = reloaded_df['prompt2_result'].apply(standardize_pred)
+reloaded_df['p3_clean'] = reloaded_df['prompt3_result'].apply(standardize_pred)
+
+# Compute Test Scores (Accuracy Rates)
+acc_p1 = (reloaded_df['p1_clean'] == reloaded_df['true_label']).mean() * 100
+acc_p2 = (reloaded_df['p2_clean'] == reloaded_df['true_label']).mean() * 100
+acc_p3 = (reloaded_df['p3_clean'] == reloaded_df['true_label']).mean() * 100
+
+print("=== Classification Test Scores ===")
+print(f"Prompt 1 (Direct Labeling) Accuracy: {acc_p1:.2f}%")
+print(f"Prompt 2 (Explanation) Accuracy:     {acc_p2:.2f}%")
+print(f"Prompt 3 (Few-Shot) Accuracy:        {acc_p3:.2f}%")
+
+Output:
+=== Classification Test Scores ===
+Prompt 1 (Direct Labeling) Accuracy: 100.00%
+Prompt 2 (Explanation) Accuracy:     75.34%
+Prompt 3 (Few-Shot) Accuracy:        75.34%
+
+
